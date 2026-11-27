@@ -16,7 +16,7 @@ from email.utils import formataddr
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 
@@ -33,11 +33,16 @@ EMAIL_FROM = os.getenv("STUDI_EMAIL_FROM", "").strip()
 GMAIL_SMTP_USER = os.getenv("STUDI_SMTP_USER", "").strip()
 GMAIL_SMTP_PASSWORD = os.getenv("STUDI_SMTP_PASSWORD", "").strip().replace(" ", "")
 GOOGLE_SITE_VERIFICATION = os.getenv("STUDI_GOOGLE_SITE_VERIFICATION", "").strip()
+TURNSTILE_SITE_KEY = os.getenv("STUDI_TURNSTILE_SITE_KEY", "").strip()
+TURNSTILE_SECRET_KEY = os.getenv("STUDI_TURNSTILE_SECRET_KEY", "").strip()
+TURNSTILE_CONFIGURED = bool(TURNSTILE_SITE_KEY or TURNSTILE_SECRET_KEY)
 EMAIL_CODE_TTL = 10 * 60
 EMAIL_CODE_COOLDOWN = 60
 EMAIL_CODE_MAX_SENDS = 5
 EMAIL_CODE_MAX_IP_SENDS = 50
 EMAIL_CODE_MAX_ATTEMPTS = 5
+REGISTRATION_MAX_ATTEMPTS = 5
+REGISTRATION_WINDOW = 15 * 60
 
 
 @contextmanager
@@ -112,6 +117,11 @@ def init_db():
                 success INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS registration_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ip TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -134,6 +144,7 @@ def init_db():
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_users ON messages(sender_id, receiver_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_registration_attempts_ip_created ON registration_attempts(ip, created_at)")
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(time.time()),))
         conn.execute("DELETE FROM email_login_challenges WHERE expires_at < ?", (int(time.time()) - 86400,))
         conn.execute("CREATE INDEX IF NOT EXISTS idx_email_challenges_user_created ON email_login_challenges(user_id, created_at)")
@@ -174,6 +185,10 @@ class LoginChallengeError(Exception):
         self.status = status
 
 
+class BotProtectionUnavailable(Exception):
+    pass
+
+
 def valid_email(email):
     return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
 
@@ -186,6 +201,50 @@ def masked_email(email):
 def email_code_hash(challenge_id, code):
     payload = f"email-login:{challenge_id}:{code}".encode("utf-8")
     return hmac.new(COOKIE_SECRET.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def verify_turnstile_token(token):
+    if not TURNSTILE_CONFIGURED:
+        return True
+    if not TURNSTILE_SITE_KEY or not TURNSTILE_SECRET_KEY:
+        raise BotProtectionUnavailable("Ochrona antybotowa nie jest poprawnie skonfigurowana.")
+    if not token or len(token) > 2048:
+        return False
+
+    payload = urlencode({
+        "secret": TURNSTILE_SECRET_KEY,
+        "response": token,
+    }).encode("utf-8")
+    request = Request(
+        "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+        data=payload,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=10) as response:
+            if response.status != 200:
+                raise BotProtectionUnavailable("Nie udało się zweryfikować ochrony antybotowej.")
+            result = json.loads(response.read().decode("utf-8"))
+    except (URLError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print("Cloudflare Turnstile verification is unavailable.", file=sys.stderr)
+        raise BotProtectionUnavailable("Nie udało się zweryfikować ochrony antybotowej.") from error
+    return bool(
+        isinstance(result, dict)
+        and result.get("success")
+        and result.get("hostname") == urlparse(BASE_URL).hostname
+    )
+
+
+def validate_bot_protection(data):
+    if str(data.get("website", "")).strip():
+        return 400, "Nieprawidłowe dane."
+    try:
+        if not verify_turnstile_token(str(data.get("turnstileToken", "")).strip()):
+            return 403, "Potwierdź, że nie jesteś botem, i spróbuj ponownie."
+    except BotProtectionUnavailable as error:
+        return 503, str(error)
+    return None
 
 
 def send_login_code(email, code):
@@ -516,9 +575,11 @@ PAGE = r"""<!doctype html>
      .auth-aside>div,.auth-aside>small{display:none}
      .auth-form{align-self:start}
    }
+   .bot-trap{position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden}
+   .turnstile-widget{display:flex;justify-content:center;min-height:0;margin:0 0 14px}
   </style>
 </head>
-<body><div id="app"></div><script>
+<body data-turnstile-sitekey="TURNSTILE_SITE_KEY_PLACEHOLDER"><div id="app"></div><script>
 const $=(s,p=document)=>p.querySelector(s), $$=(s,p=document)=>[...p.querySelectorAll(s)];
 const icons={
  search:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
@@ -531,9 +592,36 @@ const icons={
  bell:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>'
 };
 let csrf='',user=null,teachers=[],categories=[];
+const turnstileSiteKey=document.body.dataset.turnstileSitekey||'';
+let turnstileScriptLoading=false;
 function escapeHtml(v=''){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML}
 async function api(path,options={}){options.headers=options.headers||{};if(options.method&&options.method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-CSRF-Token']=csrf}const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'Wystąpił błąd');return data}
 function toast(t){const e=document.createElement('div');e.className='toast';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2600)}
+function mountTurnstile(form){
+ if(!turnstileSiteKey)return;
+ const widget=$('#turnstileWidget',form);
+ if(!widget)return;
+ const mount=()=>{
+  if(!window.turnstile||!widget.isConnected||widget.dataset.widgetId)return;
+  const id=window.turnstile.render(widget,{sitekey:turnstileSiteKey,callback:token=>{form.dataset.turnstileToken=token},'expired-callback':()=>{form.dataset.turnstileToken=''},'error-callback':()=>{form.dataset.turnstileToken=''}});
+  widget.dataset.widgetId=String(id);
+  form.dataset.turnstileWidgetId=String(id);
+ };
+ if(window.turnstile){mount();return}
+ window.addEventListener('turnstile-ready',mount,{once:true});
+ if(turnstileScriptLoading)return;
+ turnstileScriptLoading=true;
+ const script=document.createElement('script');
+ script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+ script.async=true;
+ script.onload=()=>window.dispatchEvent(new Event('turnstile-ready'));
+ script.onerror=()=>{turnstileScriptLoading=false;toast('Nie udało się załadować ochrony antybotowej. Odśwież stronę i spróbuj ponownie.')};
+ document.head.appendChild(script);
+}
+function resetTurnstile(form){
+ const id=form.dataset.turnstileWidgetId;
+ if(id&&window.turnstile){window.turnstile.reset(id);form.dataset.turnstileToken=''}
+}
 function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="nav"><a href="#jak-dziala">Jak działa</a><a href="#korzysci">Dla kogo</a><a href="#misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary aria-label="Otwórz menu">Menu</summary><div class="mobile-menu-panel"><a href="#jak-dziala">Jak działa</a><a href="#korzysci">Dla kogo</a><a href="#misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
 function landing(){return `<div class="hero-wrap">${headerLanding()}<main><section class="hero shell"><div><div class="eyebrow">Projekt non-profit · edukacja dla wszystkich</div><h1>Ucz się łatwiej.<br><span class="accent">Pomagaj innym.</span></h1><p class="hero-copy">Studi to platforma, która pomaga uczniom znaleźć korepetytorów i osobom z wiedzą dzielić się nią z innymi. Naszym celem jest ułatwić naukę i uprościć życie ludzi.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div><div class="hero-note">Bez zysku. Z myślą o ludziach i dostępnej edukacji.</div></div><div class="hero-card"><span class="demo-badge">Jak działa platforma</span><div class="people"><div class="person"><div class="avatar">UC</div><div><strong>Uczeń</strong><small>szuka wsparcia</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">ST</div><div><strong>Studi</strong><small>łączy potrzeby</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">KO</div><div><strong>Korepetytor</strong><small>dzieli się wiedzą</small></div><div><strong>✓</strong></div></div></div></div></section></main></div>
 <section class="section section-alt" id="jak-dziala"><div class="shell"><div class="section-head"><div><h2 class="section-title">Jak działa Studi?</h2><p>Prosty sposób na znalezienie wsparcia lub możliwości nauczania.</p></div></div><div class="grid3"><article class="step"><div class="step-num">1</div><h3>Wybierz swoją rolę</h3><p>Zarejestruj się jako uczeń szukający pomocy lub korepetytor chcący dzielić się wiedzą.</p></article><article class="step"><div class="step-num">2</div><h3>Połącz potrzeby</h3><p>Uczniowie filtrują przedmioty i poziomy, a nauczyciele prezentują swoją ofertę i dostępność.</p></article><article class="step"><div class="step-num">3</div><h3>Rozpocznij naukę</h3><p>Znajdź właściwą osobę, wyślij wiadomość i ustalcie zajęcia online lub stacjonarnie.</p></article></div></div></section>
@@ -547,7 +635,18 @@ function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home']
 function dashTop(title='Studi'){return `<div class="dash-top"><button type="button" class="brand dash-brand" data-route="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></button><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell" aria-label="Powiadomienia">${icons.bell}</button><button type="button" class="top-profile" data-route="/profile" aria-label="Otwórz profil użytkownika"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase())}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></button></div></div>`}
 function authPage(mode='register'){
  const selectedRole=new URLSearchParams(location.search).get('role')==='teacher'?'teacher':'student';
- return `<div class="auth-wrap"><div class="auth-card"><aside class="auth-aside"><button class="brand" data-route="/" style="border:0;background:none;color:white;cursor:pointer"><span class="mark" style="background:white;color:var(--primary)">S</span><span>Studi</span></button><div><h2>Nauka idzie łatwiej, gdy masz wsparcie.</h2><p>Projekt non-profit łączący ludzi chcących się nauczyć z osobami chętnymi dzielić się wiedzą.</p></div><small>© 2026 Studi</small></aside><form class="auth-form" id="authForm"><h2>${mode==='register'?'Dołącz do Studi':'Zaloguj się do Studi'}</h2><p>${mode==='register'?'Stwórz konto i zacznij swoją edukacyjną drogę.':'Witaj ponownie.'}</p>${mode==='register'?`<label style="font-size:11px;font-weight:800;color:#8b8d9b">Kim jesteś?</label><div class="role-options"><div class="role-option ${selectedRole==='student'?'active':''}" data-role="student"><strong>Uczeń</strong><span>Szukam korepetytora</span></div><div class="role-option ${selectedRole==='teacher'?'active':''}" data-role="teacher"><strong>Korepetytor</strong><span>Chcę uczyć innych</span></div></div><div class="field"><label>Imię i nazwisko</label><input id="name" name="name" required autocomplete="name" maxlength="100"></div>`:''}<div class="field"><label>Adres e-mail</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="254"></div><div class="field password-field"><label for="password">Hasło</label><div class="password-control"><input id="password" name="password" type="password" required minlength="${mode==='register'?6:1}" autocomplete="${mode==='register'?'new-password':'current-password'}"><button class="password-toggle" type="button" data-toggle-password aria-label="Pokaż hasło" aria-pressed="false">Pokaż</button></div></div><button class="btn btn-primary" type="submit">${mode==='register'?'Utwórz konto':'Zaloguj się'}</button><p style="text-align:center;color:var(--muted);font-size:13px">${mode==='register'?'Masz już konto?':'Nie masz jeszcze konta?'} <button type="button" class="btn-soft" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800" data-route="${mode==='register'?'/login':'/register'}">${mode==='register'?'Zaloguj się':'Dołącz do Studi'}</button></p></form></div></div>`;
+ return `<div class="auth-wrap"><div class="auth-card">
+  <aside class="auth-aside"><button class="brand" data-route="/" style="border:0;background:none;color:white;cursor:pointer"><span class="mark" style="background:white;color:var(--primary)">S</span><span>Studi</span></button><div><h2>Nauka idzie łatwiej, gdy masz wsparcie.</h2><p>Projekt non-profit łączący ludzi chcących się nauczyć z osobami chętnymi dzielić się wiedzą.</p></div><small>© 2026 Studi</small></aside>
+  <form class="auth-form" id="authForm"><h2>${mode==='register'?'Dołącz do Studi':'Zaloguj się do Studi'}</h2><p>${mode==='register'?'Stwórz konto i zacznij swoją edukacyjną drogę.':'Witaj ponownie.'}</p>
+   ${mode==='register'?`<label style="font-size:11px;font-weight:800;color:#8b8d9b">Kim jesteś?</label><div class="role-options"><div class="role-option ${selectedRole==='student'?'active':''}" data-role="student"><strong>Uczeń</strong><span>Szukam korepetytora</span></div><div class="role-option ${selectedRole==='teacher'?'active':''}" data-role="teacher"><strong>Korepetytor</strong><span>Chcę uczyć innych</span></div></div><div class="field"><label>Imię i nazwisko</label><input id="name" name="name" required autocomplete="name" maxlength="100"></div>`:''}
+   <div class="field"><label>Adres e-mail</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="254"></div>
+   <div class="field password-field"><label for="password">Hasło</label><div class="password-control"><input id="password" name="password" type="password" required minlength="${mode==='register'?6:1}" autocomplete="${mode==='register'?'new-password':'current-password'}"><button class="password-toggle" type="button" data-toggle-password aria-label="Pokaż hasło" aria-pressed="false">Pokaż</button></div></div>
+   <div class="bot-trap" aria-hidden="true"><label for="website">Nie wypełniaj tego pola</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
+   ${turnstileSiteKey?'<div id="turnstileWidget" class="turnstile-widget"></div>':''}
+   <button class="btn btn-primary" type="submit">${mode==='register'?'Utwórz konto':'Zaloguj się'}</button>
+   <p style="text-align:center;color:var(--muted);font-size:13px">${mode==='register'?'Masz już konto?':'Nie masz jeszcze konta?'} <button type="button" class="btn-soft" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800" data-route="${mode==='register'?'/login':'/register'}">${mode==='register'?'Zaloguj się':'Dołącz do Studi'}</button></p>
+  </form>
+ </div></div>`;
 }
 function showEmailVerification(form,data){
  form.dataset.emailVerification='true';
@@ -579,7 +678,7 @@ function bind(){
 $$('[data-route]').forEach(element=>element.addEventListener('click',()=>{history.pushState({},'',element.dataset.route);render()}));
 $$('[data-teacher]').forEach(element=>element.addEventListener('click',()=>toast('Profil dostępny po zalogowaniu jako uczeń')));
 const auth=$('#authForm');
-if(auth)auth.addEventListener('submit',async event=>{
+if(auth){mountTurnstile(auth);auth.addEventListener('submit',async event=>{
  event.preventDefault();
  if(auth.dataset.emailVerification==='true'){
   try{
@@ -592,16 +691,18 @@ if(auth)auth.addEventListener('submit',async event=>{
   return;
  }
  const mode=auth.querySelector('#name')?'register':'login';
+ if(turnstileSiteKey&&!auth.dataset.turnstileToken){toast('Potwierdź, że nie jesteś botem.');return}
  try{
-  const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value};
+  const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value,website:$('#website',auth)?.value||''};
+  if(turnstileSiteKey)body.turnstileToken=auth.dataset.turnstileToken;
   if(mode==='register'){body.name=auth.querySelector('#name').value.trim();body.role=$('.role-option.active')?.dataset.role||'student'}
   const data=await api(mode==='register'?'/api/register':'/api/login',{method:'POST',body:JSON.stringify(body)});
   if(data.verificationRequired){showEmailVerification(auth,data);$('#emailCode',auth).focus();return}
   csrf=data.csrf;user=data.user;
   history.pushState({},'',data.user.role==='teacher'?'/teacher':data.user.role==='admin'?'/admin':'/student');
   await render();toast(mode==='register'?'Konto zostało utworzone':'Zalogowano pomyślnie');
- }catch(error){toast(error.message)}
-});
+ }catch(error){resetTurnstile(auth);toast(error.message)}
+})}
 const profile=$('#profileForm');
 if(profile)profile.addEventListener('submit',async event=>{
  event.preventDefault();
@@ -788,6 +889,10 @@ class StudiHandler(BaseHTTPRequestHandler):
                 if GOOGLE_SITE_VERIFICATION else ""
             )
             page = page.replace("GOOGLE_VERIFICATION_META", verification_meta)
+            page = page.replace(
+                "TURNSTILE_SITE_KEY_PLACEHOLDER",
+                html.escape(TURNSTILE_SITE_KEY, quote=True),
+            )
             if path in ("/register", "/login", "/student", "/teacher", "/profile", "/messages", "/lessons") or path.startswith("/admin"):
                 page = page.replace(
                     '<meta name="robots" content="index,follow">',
@@ -968,6 +1073,27 @@ class StudiHandler(BaseHTTPRequestHandler):
             data = self.read_json()
             if not data:
                 self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            bot_error = validate_bot_protection(data)
+            if bot_error:
+                self.send_json(bot_error[0], {"error":bot_error[1]}); return
+            ip = self.client_address[0]
+            now = int(time.time())
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "DELETE FROM registration_attempts WHERE created_at<?",
+                    (now - 86400,),
+                )
+                attempts = conn.execute(
+                    "SELECT COUNT(*) FROM registration_attempts WHERE ip=? AND created_at>?",
+                    (ip, now - REGISTRATION_WINDOW),
+                ).fetchone()[0]
+                if attempts >= REGISTRATION_MAX_ATTEMPTS:
+                    self.send_json(429, {"error":"Zbyt wiele prób rejestracji. Spróbuj ponownie za 15 minut."}); return
+                conn.execute(
+                    "INSERT INTO registration_attempts(ip,created_at) VALUES(?,?)",
+                    (ip, now),
+                )
             name = str(data.get("name","")).strip()
             email = str(data.get("email","")).strip().lower()
             password = str(data.get("password",""))
@@ -988,7 +1114,7 @@ class StudiHandler(BaseHTTPRequestHandler):
                 user_id = cursor.lastrowid
             if EMAIL_OTP_ENABLED:
                 try:
-                    challenge_id, destination = begin_login_challenge(user_id, email, self.client_address[0])
+                    challenge_id, destination = begin_login_challenge(user_id, email, ip)
                 except LoginChallengeError as error:
                     with db() as conn:
                         conn.execute("DELETE FROM users WHERE id=?", (user_id,))
@@ -1012,6 +1138,9 @@ class StudiHandler(BaseHTTPRequestHandler):
             data = self.read_json()
             if not data:
                 self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            bot_error = validate_bot_protection(data)
+            if bot_error:
+                self.send_json(bot_error[0], {"error":bot_error[1]}); return
             email = str(data.get("email","")).strip().lower()
             password = str(data.get("password",""))
             ip = self.client_address[0]
