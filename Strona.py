@@ -374,7 +374,7 @@ PAGE = r"""<!doctype html>
   <title>Studi — bezpłatna platforma korepetytorów non-profit</title>
   <meta name="description" content="Studi to projekt non-profit, który pomaga uczniom znaleźć korepetytorów i ułatwia dzielenie się wiedzą.">
   <meta name="robots" content="index,follow">
-  <meta name="theme-color" content="#eef7fc">
+  <meta name="theme-color" content="#eff9ff">
   <link rel="canonical" href="BASE_URL_PLACEHOLDER">
   <meta property="og:title" content="Studi — nauka bliżej ludzi">
   <meta property="og:description" content="Łączymy uczniów z korepetytorami. Prościej, bliżej i dla dobra edukacji.">
@@ -464,6 +464,19 @@ PAGE = r"""<!doctype html>
     .footer-brand{width:max-content;color:inherit}
     @media(max-width:980px){.mobile-menu{display:block}.hero{gap:28px}.hero-card{display:block}}
     @media(max-width:720px){.actions{display:none}.side-nav{gap:4px}.side-link{flex:1;min-width:0;width:auto}.auth-wrap{padding:0}.auth-card{grid-template-columns:1fr}.auth-aside{display:none}.auth-form{width:min(480px,100%);padding:30px 20px}}
+   :root{--bg:#eff9ff;--lav:#e4f2fb}
+   body,.hero-wrap,.auth-wrap,.auth-aside,.footer{background:#eff9ff}
+   .auth-aside,.footer{color:var(--ink)}
+   .auth-aside p,.footer p{color:var(--muted)}
+   .footer-links{color:#435c75}
+   .bottom-footer{border-top:1px solid #d6e4ec;color:var(--muted)}
+   .studi-logo{border-radius:0}
+   @media(max-width:720px){
+     .auth-card{grid-template-rows:auto 1fr}
+     .auth-aside{display:flex;min-height:84px;padding:14px 20px}
+     .auth-aside>div,.auth-aside>small{display:none}
+     .auth-form{align-self:start}
+   }
   </style>
 </head>
 <body><div id="app"></div><script>
