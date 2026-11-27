@@ -5,10 +5,14 @@ import json
 import os
 import re
 import secrets
+import smtplib
 import sqlite3
+import ssl
 import sys
 import time
 from contextlib import contextmanager
+from email.message import EmailMessage
+from email.utils import formataddr
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
@@ -23,8 +27,11 @@ DB_PATH = os.getenv("STUDI_DB", os.path.join(os.path.dirname(__file__), "studi.s
 COOKIE_SECRET = os.getenv("STUDI_COOKIE_SECRET") or secrets.token_hex(32)
 SESSION_TTL = 60 * 60 * 12
 EMAIL_OTP_ENABLED = os.getenv("STUDI_EMAIL_OTP_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+EMAIL_PROVIDER = os.getenv("STUDI_EMAIL_PROVIDER", "resend").strip().lower()
 RESEND_API_KEY = os.getenv("STUDI_RESEND_API_KEY", "").strip()
 EMAIL_FROM = os.getenv("STUDI_EMAIL_FROM", "").strip()
+GMAIL_SMTP_USER = os.getenv("STUDI_SMTP_USER", "").strip()
+GMAIL_SMTP_PASSWORD = os.getenv("STUDI_SMTP_PASSWORD", "").strip().replace(" ", "")
 EMAIL_CODE_TTL = 10 * 60
 EMAIL_CODE_COOLDOWN = 60
 EMAIL_CODE_MAX_SENDS = 5
@@ -181,6 +188,36 @@ def email_code_hash(challenge_id, code):
 
 
 def send_login_code(email, code):
+    if EMAIL_PROVIDER == "gmail":
+        if not valid_email(GMAIL_SMTP_USER) or not GMAIL_SMTP_PASSWORD:
+            raise EmailDeliveryError("Uzupełnij konfigurację Gmail SMTP w ustawieniach Render.")
+        message = EmailMessage()
+        message["Subject"] = "Kod potwierdzający logowanie do Studi"
+        message["From"] = formataddr(("Studi", GMAIL_SMTP_USER))
+        message["To"] = email
+        message.set_content(
+            f"Twój jednorazowy kod do Studi: {code}\n"
+            "Kod jest ważny przez 10 minut. Nie udostępniaj go nikomu."
+        )
+        message.add_alternative(
+            f"<p>Twój jednorazowy kod do Studi:</p>"
+            f"<p style=\"font-size:28px;font-weight:bold;letter-spacing:5px\">{code}</p>"
+            "<p>Kod jest ważny przez 10 minut. Nie udostępniaj go nikomu.</p>",
+            subtype="html",
+        )
+        try:
+            with smtplib.SMTP("smtp.gmail.com", 587, timeout=15) as smtp:
+                smtp.ehlo()
+                smtp.starttls(context=ssl.create_default_context())
+                smtp.ehlo()
+                smtp.login(GMAIL_SMTP_USER, GMAIL_SMTP_PASSWORD)
+                smtp.send_message(message)
+        except (smtplib.SMTPException, OSError) as error:
+            print("Gmail SMTP nie wysłał kodu logowania.", file=sys.stderr)
+            raise EmailDeliveryError("Nie udało się wysłać kodu. Sprawdź ustawienia Gmail SMTP w Render.") from error
+        return
+    if EMAIL_PROVIDER != "resend":
+        raise EmailDeliveryError("Wybrano nieobsługiwaną usługę wysyłki e-mail.")
     if not RESEND_API_KEY or not EMAIL_FROM:
         raise EmailDeliveryError("Wysyłka kodów e-mail nie jest skonfigurowana.")
     payload = {
