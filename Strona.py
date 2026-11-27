@@ -32,6 +32,7 @@ RESEND_API_KEY = os.getenv("STUDI_RESEND_API_KEY", "").strip()
 EMAIL_FROM = os.getenv("STUDI_EMAIL_FROM", "").strip()
 GMAIL_SMTP_USER = os.getenv("STUDI_SMTP_USER", "").strip()
 GMAIL_SMTP_PASSWORD = os.getenv("STUDI_SMTP_PASSWORD", "").strip().replace(" ", "")
+GOOGLE_SITE_VERIFICATION = os.getenv("STUDI_GOOGLE_SITE_VERIFICATION", "").strip()
 EMAIL_CODE_TTL = 10 * 60
 EMAIL_CODE_COOLDOWN = 60
 EMAIL_CODE_MAX_SENDS = 5
@@ -410,6 +411,7 @@ PAGE = r"""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Studi — bezpłatna platforma korepetytorów non-profit</title>
   <meta name="description" content="Studi to projekt non-profit, który pomaga uczniom znaleźć korepetytorów i ułatwia dzielenie się wiedzą.">
+  GOOGLE_VERIFICATION_META
   <meta name="robots" content="index,follow">
   <meta name="theme-color" content="#eff9ff">
   <link rel="canonical" href="BASE_URL_PLACEHOLDER">
@@ -781,6 +783,11 @@ class StudiHandler(BaseHTTPRequestHandler):
             csrf = self.get_csrf()
             canonical_path = "" if path in ("/", "/index.html") else path
             page = PAGE.replace("BASE_URL_PLACEHOLDER", html.escape(BASE_URL + canonical_path))
+            verification_meta = (
+                f'<meta name="google-site-verification" content="{html.escape(GOOGLE_SITE_VERIFICATION, quote=True)}">'
+                if GOOGLE_SITE_VERIFICATION else ""
+            )
+            page = page.replace("GOOGLE_VERIFICATION_META", verification_meta)
             if path in ("/register", "/login", "/student", "/teacher", "/profile", "/messages", "/lessons") or path.startswith("/admin"):
                 page = page.replace(
                     '<meta name="robots" content="index,follow">',
