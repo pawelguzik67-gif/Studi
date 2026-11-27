@@ -3,28 +3,48 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
 import sqlite3
 import sys
 import time
+from contextlib import contextmanager
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 
 HOST = "0.0.0.0"
 PORT = int(os.getenv("PORT", "8000"))
-BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+BASE_URL = os.getenv("BASE_URL", "https://studi-gf10.onrender.com").rstrip("/")
 DB_PATH = os.getenv("STUDI_DB", os.path.join(os.path.dirname(__file__), "studi.sqlite3"))
 COOKIE_SECRET = os.getenv("STUDI_COOKIE_SECRET") or secrets.token_hex(32)
 SESSION_TTL = 60 * 60 * 12
+EMAIL_OTP_ENABLED = os.getenv("STUDI_EMAIL_OTP_ENABLED", "").strip().lower() in {"1", "true", "yes"}
+RESEND_API_KEY = os.getenv("STUDI_RESEND_API_KEY", "").strip()
+EMAIL_FROM = os.getenv("STUDI_EMAIL_FROM", "").strip()
+EMAIL_CODE_TTL = 10 * 60
+EMAIL_CODE_COOLDOWN = 60
+EMAIL_CODE_MAX_SENDS = 5
+EMAIL_CODE_MAX_IP_SENDS = 50
+EMAIL_CODE_MAX_ATTEMPTS = 5
 
 
+@contextmanager
 def db():
     conn = sqlite3.connect(DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def init_db():
@@ -90,10 +110,26 @@ def init_db():
                 expires_at INTEGER NOT NULL,
                 FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
             );
+            CREATE TABLE IF NOT EXISTS email_login_challenges (
+                challenge_id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                code_hash TEXT NOT NULL,
+                pending_email TEXT NOT NULL DEFAULT '',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                send_count INTEGER NOT NULL DEFAULT 0,
+                ip TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                last_sent_at INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_users ON messages(sender_id, receiver_id)")
         conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(time.time()),))
+        conn.execute("DELETE FROM email_login_challenges WHERE expires_at < ?", (int(time.time()) - 86400,))
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_email_challenges_user_created ON email_login_challenges(user_id, created_at)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_email_challenges_ip_created ON email_login_challenges(ip, created_at)")
         count = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
         if count == 0:
             conn.executemany("INSERT INTO categories(name) VALUES (?)", [
@@ -118,6 +154,166 @@ def password_check(password, encoded):
         return hmac.compare_digest(digest.hex(), digest_hex)
     except (ValueError, TypeError):
         return False
+
+
+class EmailDeliveryError(Exception):
+    pass
+
+
+class LoginChallengeError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def valid_email(email):
+    return bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email))
+
+
+def masked_email(email):
+    local, domain = email.split("@", 1)
+    return f"{local[:1]}***@{domain}"
+
+
+def email_code_hash(challenge_id, code):
+    payload = f"email-login:{challenge_id}:{code}".encode("utf-8")
+    return hmac.new(COOKIE_SECRET.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+
+
+def send_login_code(email, code):
+    if not RESEND_API_KEY or not EMAIL_FROM:
+        raise EmailDeliveryError("Wysyłka kodów e-mail nie jest skonfigurowana.")
+    payload = {
+        "from": EMAIL_FROM,
+        "to": [email],
+        "subject": "Kod potwierdzający logowanie do Studi",
+        "text": f"Twój jednorazowy kod do Studi: {code}\nKod jest ważny przez 10 minut. Nie udostępniaj go nikomu.",
+        "html": f"<p>Twój jednorazowy kod do Studi:</p><p style=\"font-size:28px;font-weight:bold;letter-spacing:5px\">{code}</p><p>Kod jest ważny przez 10 minut. Nie udostępniaj go nikomu.</p>",
+    }
+    request = Request(
+        "https://api.resend.com/emails",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {RESEND_API_KEY}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=15) as response:
+            response.read()
+            if response.status not in (200, 201):
+                raise EmailDeliveryError("Nie udało się wysłać kodu e-mail.")
+    except HTTPError as error:
+        print(f"Resend odrzucił wysyłkę wiadomości (HTTP {error.code}).", file=sys.stderr)
+        raise EmailDeliveryError("Nie udało się wysłać kodu e-mail.") from error
+    except (URLError, TimeoutError) as error:
+        print("Nie udało się połączyć z usługą wysyłki e-mail.", file=sys.stderr)
+        raise EmailDeliveryError("Nie udało się wysłać kodu e-mail.") from error
+
+
+def send_challenge_code(challenge_id, requested_email=None):
+    now = int(time.time())
+    with db() as conn:
+        row = conn.execute("""
+            SELECT c.*, u.email, u.active
+            FROM email_login_challenges c
+            JOIN users u ON u.id=c.user_id
+            WHERE c.challenge_id=?
+        """, (challenge_id,)).fetchone()
+        if not row:
+            raise LoginChallengeError(410, "Ta próba logowania wygasła. Zaloguj się ponownie.")
+        if not row["active"]:
+            conn.execute("DELETE FROM email_login_challenges WHERE challenge_id=?", (challenge_id,))
+            raise LoginChallengeError(403, "To konto jest nieaktywne.")
+        if row["expires_at"] <= now:
+            conn.execute("DELETE FROM email_login_challenges WHERE challenge_id=?", (challenge_id,))
+            raise LoginChallengeError(410, "Kod wygasł. Zaloguj się ponownie.")
+        if requested_email is None and row["last_sent_at"] and now - row["last_sent_at"] < EMAIL_CODE_COOLDOWN:
+            raise LoginChallengeError(429, "Poczekaj chwilę przed wysłaniem kolejnego kodu.")
+        if row["send_count"] >= EMAIL_CODE_MAX_SENDS:
+            raise LoginChallengeError(429, "Wykorzystano limit kodów. Zaloguj się ponownie później.")
+
+        target_email = requested_email or row["pending_email"] or row["email"]
+        if not valid_email(target_email):
+            raise LoginChallengeError(400, "Podaj poprawny adres e-mail.")
+        if requested_email is not None:
+            existing = conn.execute(
+                "SELECT 1 FROM users WHERE email=? AND id<>?",
+                (target_email, row["user_id"]),
+            ).fetchone()
+            if existing:
+                raise LoginChallengeError(409, "Konto z tym adresem e-mail już istnieje.")
+            pending_email = "" if target_email == row["email"] else target_email
+        else:
+            pending_email = row["pending_email"]
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        new_hash = email_code_hash(challenge_id, code)
+        previous = (
+            row["code_hash"],
+            row["pending_email"],
+            row["attempts"],
+            row["send_count"],
+            row["last_sent_at"],
+            row["expires_at"],
+        )
+        updated = conn.execute("""
+            UPDATE email_login_challenges
+            SET code_hash=?, pending_email=?, attempts=0, send_count=send_count+1,
+                last_sent_at=?, expires_at=?
+            WHERE challenge_id=? AND send_count=? AND last_sent_at=?
+        """, (new_hash, pending_email, now, now + EMAIL_CODE_TTL, challenge_id,
+              row["send_count"], row["last_sent_at"]))
+        if updated.rowcount != 1:
+            raise LoginChallengeError(409, "Kod został już odświeżony. Spróbuj ponownie.")
+
+    try:
+        send_login_code(target_email, code)
+    except EmailDeliveryError:
+        with db() as conn:
+            if previous[4] == 0:
+                conn.execute(
+                    "DELETE FROM email_login_challenges WHERE challenge_id=? AND code_hash=?",
+                    (challenge_id, new_hash),
+                )
+            else:
+                conn.execute("""
+                    UPDATE email_login_challenges
+                    SET code_hash=?, pending_email=?, attempts=?, send_count=?,
+                        last_sent_at=?, expires_at=?
+                    WHERE challenge_id=? AND code_hash=?
+                """, (*previous, challenge_id, new_hash))
+        raise
+    return masked_email(target_email)
+
+
+def begin_login_challenge(user_id, email, ip):
+    now = int(time.time())
+    challenge_id = secrets.token_urlsafe(32)
+    with db() as conn:
+        account_sends = conn.execute("""
+            SELECT COUNT(*) FROM email_login_challenges
+            WHERE user_id=? AND created_at>?
+        """, (user_id, now - 15 * 60)).fetchone()[0]
+        ip_sends = conn.execute("""
+            SELECT COUNT(*) FROM email_login_challenges
+            WHERE ip=? AND created_at>?
+        """, (ip, now - 15 * 60)).fetchone()[0]
+        if account_sends >= 5 or ip_sends >= EMAIL_CODE_MAX_IP_SENDS:
+            raise LoginChallengeError(429, "Zbyt wiele prób wysłania kodu. Spróbuj ponownie za 15 minut.")
+        conn.execute("""
+            INSERT INTO email_login_challenges(
+                challenge_id,user_id,code_hash,ip,created_at,expires_at
+            ) VALUES(?,?,?,?,?,?)
+        """, (challenge_id, user_id, "0" * 64, ip, now, now + EMAIL_CODE_TTL))
+    try:
+        email = send_challenge_code(challenge_id)
+    except (EmailDeliveryError, LoginChallengeError):
+        with db() as conn:
+            conn.execute("DELETE FROM email_login_challenges WHERE challenge_id=?", (challenge_id,))
+        raise
+    return challenge_id, email
 
 
 def create_admin_from_environment():
@@ -161,6 +357,7 @@ def signed_user_id(token):
 
 
 def csrf_valid(handler):
+    handler.parse_cookies()
     header = handler.headers.get("X-CSRF-Token", "")
     cookie = handler.cookies.get("studi_csrf")
     return bool(header and cookie and hmac.compare_digest(header, cookie.value))
@@ -176,6 +373,7 @@ PAGE = r"""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Studi — bezpłatna platforma korepetytorów non-profit</title>
   <meta name="description" content="Studi to projekt non-profit, który pomaga uczniom znaleźć korepetytorów i ułatwia dzielenie się wiedzą.">
+  <meta name="robots" content="index,follow">
   <meta name="theme-color" content="#eef7fc">
   <link rel="canonical" href="BASE_URL_PLACEHOLDER">
   <meta property="og:title" content="Studi — nauka bliżej ludzi">
@@ -194,6 +392,10 @@ PAGE = r"""<!doctype html>
     .password-control input{padding-right:76px}
     .password-toggle{position:absolute;right:9px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--primary);font-size:12px;font-weight:800;cursor:pointer;padding:7px}
     .password-toggle:focus-visible{outline:2px solid var(--primary);border-radius:6px}
+    .verification-actions{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+    .auth-form .verification-actions .btn{width:auto;height:40px}
+    #emailCode{text-align:center;letter-spacing:.3em;font-size:20px}
+    #changeEmailPanel{margin-top:12px}
     body{font-family:Inter,"Segoe UI",Arial,sans-serif}
     .brand,.hero h1,.section-title,.welcome h1,.auth h2,.panel h2,.benefit h3,.step h3,.value-card h3,.empty-state h3,.mission-copy h2,.panel-head h3{font-family:inherit}
     .mark{border-radius:9px;box-shadow:none}
@@ -203,8 +405,9 @@ PAGE = r"""<!doctype html>
     .btn-soft{background:#e9f3f9;color:#405f9e}
     .icon-btn,.field input,.field select,.field textarea{border-radius:8px}
     .nav{color:#5f6469}
-    .studi-logo{display:block;width:176px;max-width:100%;height:auto}
+    .studi-logo{display:block;width:176px;max-width:100%;height:auto;border-radius:3px}
     .sidebar .studi-logo{width:148px}
+    .footer .studi-logo{width:148px}
     .dash-top{gap:14px}
     .dash-brand{flex:0 0 auto;padding:0;border:0;background:transparent;cursor:pointer}
     .dash-brand .studi-logo{width:138px}
@@ -212,6 +415,7 @@ PAGE = r"""<!doctype html>
     .top-profile{border:0;background:transparent;color:inherit;cursor:pointer;padding:5px 8px;border-radius:10px;transition:background .15s ease}
     .top-profile:hover{background:#e7f1f8}
     .top-profile:focus-visible{outline:2px solid #5576b8;outline-offset:2px}
+    @media(max-width:980px){.sidebar .brand{width:100%;overflow:hidden}.sidebar .studi-logo{width:56px}}
     @media(max-width:720px){.dash-top{gap:10px;padding:0 14px}.dash-brand .studi-logo{width:124px}}
     @media(max-width:380px){.dash-brand .studi-logo{width:105px}.top-profile span{display:none}}
     .hero-wrap{background:#eef7fc}
@@ -285,13 +489,23 @@ function landing(){return `<div class="hero-wrap">${headerLanding()}<main><secti
 <section class="section section-alt" id="misja"><div class="shell mission"><div class="mission-copy"><h2>Technologia dla dobra edukacji.</h2><p>Studi powstało, aby robić życie prostszym. Chcemy ułatwiać naukę, pomagać ludziom zdobywać wiedzę i budować relacje oparte na cierpliwości i szacunku.</p><button class="btn btn-primary" data-route="/register">Wspieraj misję Studi</button></div><div class="mission-list"><article class="value-card"><div class="benefit-icon">01</div><div><h3>Dostępność</h3><p>Edukacja ma być łatwiejsza do znalezienia i zrozumiała dla każdego.</p></div></article><article class="value-card"><div class="benefit-icon">02</div><div><h3>Zaufanie</h3><p>Treści i kontakty powinny być jasne, uczciwe i oparte na prawdziwych profilach.</p></div></article><article class="value-card"><div class="benefit-icon">03</div><div><h3>Wspólnota</h3><p>Nie jesteśmy nastawieni na zysk — rozwój każdej osoby wzmacnia całą społeczność.</p></div></article></div></div></section>
 ${footer()}</div>`}
 function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="#misja">O projekcie</a><a href="mailto:pawel@topkey.pl">Kontakt</a><a href="/privacy">Polityka prywatności</a></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a><a href="/register">Dołącz do społeczności</a></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
-function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src='/logo-studi.svg';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
+function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src='/logo-studi.png';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
 function enhanceHeroCards(){const destinations=[['/register?role=student','Zarejestruj się jako uczeń'],['/search','Znajdź korepetytorów'],['/register?role=teacher','Zarejestruj się jako korepetytor']];$$('.hero-card .person').forEach((card,index)=>{const link=document.createElement('a');link.className=card.className;link.href=destinations[index][0];link.setAttribute('aria-label',destinations[index][1]);link.innerHTML=card.innerHTML;card.replaceWith(link)})}
 function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
 function dashTop(title='Studi'){return `<div class="dash-top"><button type="button" class="brand dash-brand" data-route="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></button><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell" aria-label="Powiadomienia">${icons.bell}</button><button type="button" class="top-profile" data-route="/profile" aria-label="Otwórz profil użytkownika"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase())}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></button></div></div>`}
 function authPage(mode='register'){
  const selectedRole=new URLSearchParams(location.search).get('role')==='teacher'?'teacher':'student';
  return `<div class="auth-wrap"><div class="auth-card"><aside class="auth-aside"><button class="brand" data-route="/" style="border:0;background:none;color:white;cursor:pointer"><span class="mark" style="background:white;color:var(--primary)">S</span><span>Studi</span></button><div><h2>Nauka idzie łatwiej, gdy masz wsparcie.</h2><p>Projekt non-profit łączący ludzi chcących się nauczyć z osobami chętnymi dzielić się wiedzą.</p></div><small>© 2026 Studi</small></aside><form class="auth-form" id="authForm"><h2>${mode==='register'?'Dołącz do Studi':'Zaloguj się do Studi'}</h2><p>${mode==='register'?'Stwórz konto i zacznij swoją edukacyjną drogę.':'Witaj ponownie.'}</p>${mode==='register'?`<label style="font-size:11px;font-weight:800;color:#8b8d9b">Kim jesteś?</label><div class="role-options"><div class="role-option ${selectedRole==='student'?'active':''}" data-role="student"><strong>Uczeń</strong><span>Szukam korepetytora</span></div><div class="role-option ${selectedRole==='teacher'?'active':''}" data-role="teacher"><strong>Korepetytor</strong><span>Chcę uczyć innych</span></div></div><div class="field"><label>Imię i nazwisko</label><input id="name" name="name" required autocomplete="name" maxlength="100"></div>`:''}<div class="field"><label>Adres e-mail</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="254"></div><div class="field password-field"><label for="password">Hasło</label><div class="password-control"><input id="password" name="password" type="password" required minlength="${mode==='register'?6:1}" autocomplete="${mode==='register'?'new-password':'current-password'}"><button class="password-toggle" type="button" data-toggle-password aria-label="Pokaż hasło" aria-pressed="false">Pokaż</button></div></div><button class="btn btn-primary" type="submit">${mode==='register'?'Utwórz konto':'Zaloguj się'}</button><p style="text-align:center;color:var(--muted);font-size:13px">${mode==='register'?'Masz już konto?':'Nie masz jeszcze konta?'} <button type="button" class="btn-soft" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800" data-route="${mode==='register'?'/login':'/register'}">${mode==='register'?'Zaloguj się':'Dołącz do Studi'}</button></p></form></div></div>`;
+}
+function showEmailVerification(form,data){
+ form.dataset.emailVerification='true';
+ form.dataset.challengeId=data.challengeId;
+ form.dataset.createdAccount=String(Boolean(data.createdAccount));
+ form.innerHTML=`<h2>Potwierdź adres e-mail</h2><p>Wpisz jednorazowy kod wysłany na <strong id="verificationEmail">${escapeHtml(data.email)}</strong>. Kod jest ważny 10 minut.</p><div class="field"><label for="emailCode">Kod z e-maila</label><input id="emailCode" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></div><button class="btn btn-primary" type="submit">Potwierdź i zaloguj</button><div class="verification-actions"><button type="button" class="btn btn-outline" id="resendEmailCode">Wyślij kod ponownie</button><button type="button" class="btn btn-soft" id="toggleChangeEmail">Zmień adres e-mail</button></div><div id="changeEmailPanel" hidden><div class="field"><label for="newLoginEmail">Nowy adres e-mail</label><input id="newLoginEmail" type="email" autocomplete="email" maxlength="254"></div><button type="button" class="btn btn-outline" id="sendCodeToNewEmail">Wyślij kod na nowy adres</button></div><button type="button" class="btn-soft" id="backToLogin" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800;margin-top:12px">Wróć do logowania</button>`;
+ $('#toggleChangeEmail',form).addEventListener('click',()=>{$('#changeEmailPanel',form).hidden=false;$('#newLoginEmail',form).focus()});
+ $('#resendEmailCode',form).addEventListener('click',async()=>{try{const result=await api('/api/login/resend',{method:'POST',body:JSON.stringify({challengeId:form.dataset.challengeId})});$('#verificationEmail',form).textContent=result.email;toast('Wysłaliśmy nowy kod.')}catch(error){toast(error.message)}});
+ $('#sendCodeToNewEmail',form).addEventListener('click',async()=>{const email=$('#newLoginEmail',form).value.trim().toLowerCase();try{const result=await api('/api/login/change-email',{method:'POST',body:JSON.stringify({challengeId:form.dataset.challengeId,email})});$('#verificationEmail',form).textContent=result.email;$('#emailCode',form).value='';$('#changeEmailPanel',form).hidden=true;toast('Kod wysłano na nowy adres. Po potwierdzeniu adres zostanie zmieniony.')}catch(error){toast(error.message)}});
+ $('#backToLogin',form).addEventListener('click',()=>{history.pushState({},'','/login');render()});
 }
 function teacherCard(t){return `<article class="teacher-card"><div class="teacher-top"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div><h3>${escapeHtml(t.name)}</h3><div class="muted" style="font-size:12px">${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</div></div></div><p>${escapeHtml(t.description||'Korepetytor zarejestrowany na platformie Studi.')}</p><div class="teacher-meta"><div><strong>${t.price?escapeHtml(t.price)+' zł':'Cena do ustalenia'}</strong> <span class="muted" style="font-size:12px">/ godz.</span></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Zobacz profil</button></div></article>`}
 async function searchPage(favorites=false){await loadTeachers();await loadCategories();const list=favorites?teachers.filter(t=>t.favorite):teachers;return `<div class="dashboard">${sidebar(user?.role||'student')}<main class="dash-main">${dashTop()}<div class="content"><div class="welcome"><div><h1>${favorites?'Ulubieni korepetytorzy':'Znajdź korepetytora'}</h1><p>Wyświetlamy wyłącznie zarejestrowanych użytkowników.</p></div><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div><div class="search-layout"><aside class="panel filters"><h3>Filtry</h3><div class="field"><label>Przedmiot</label><select id="filterSubject"><option value="">Wszystkie</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select id="filterLevel"><option value="">Wszystkie</option><option>Szkoła podstawowa</option><option>Szkoła średnia</option><option>Matura</option><option>Studia</option></select></div><div class="field"><label>Cena</label><select id="filterPrice"><option value="">Dowolna</option><option value="70">Do 70 zł</option><option value="100">Do 100 zł</option><option value="150">Do 150 zł</option></select></div><div class="field"><label>Forma zajęć</label><select id="filterMode"><option value="">Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Lokalizacja</label><input id="filterLocation" placeholder="Miasto"></div></aside><div class="results-grid">${list.length?list.map(teacherCard).join(''):`<div class="panel empty-state"><div style="font-size:32px">👋</div><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która pomoże innym się rozwijać.</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`}</div></div></div></main></div>`}
@@ -309,14 +523,61 @@ async function adminReports(){const data=await api('/api/admin/reports');return 
 async function adminCategories(){const data=await api('/api/categories');return sidebarLayout('admin',`<div class="welcome"><div><h1>Przedmioty i kategorie</h1><p>Kontroluj dostępne kategorie nauki.</p></div></div><form class="panel" id="categoryForm" style="max-width:520px"><div class="field"><label>Nowy przedmiot</label><input name="name" required maxlength="60"></div><button class="btn btn-primary" type="submit" style="margin-top:12px">Dodaj kategorię</button></form><div class="panel" style="margin-top:18px">${data.categories.map(c=>`<div class="teacher-row"><div class="teacher-row-info"><strong>${escapeHtml(c.name)}</strong></div><button class="btn btn-outline btn-small" data-category-delete="${c.id}">Usuń</button></div>`).join('')}</div>`)}
 async function privacy(){return `<div class="section"><div class="shell" style="max-width:820px"><button class="btn btn-outline" data-route="/">← Strona główna</button><h1 class="section-title" style="margin-top:24px">Polityka prywatności</h1><p class="muted">Studi minimalizuje przetwarzanie danych i wykorzystuje informacje wyłącznie do działania platformy edukacyjnej.</p><p>Studi chroni hasła, wyraźnie oddziela uprawnienia użytkowników i nie publikuje kont bez rejestracji. Dane rozliczeniowe i klucze dostępowe nie są w kodzie strony.</p></div></div>`}
 async function render(){const path=location.pathname==='/'?'/' : location.pathname.replace(/\/+$/,'');document.title='Studi — nauka, która łączy ludzi';let htmlOut;try{if(path==='/'||path==='')htmlOut=landing();else if(path==='/register'||path==='/login')htmlOut=authPage(path==='/register'?'register':'login');else if(path==='/search'||path==='/favorites')htmlOut=await searchPage(path==='/favorites');else if(path==='/privacy')htmlOut=await privacy();else if(path==='/student')htmlOut=await studentDashboard();else if(path==='/teacher')htmlOut=await teacherDashboard();else if(path==='/profile')htmlOut=profilePage();else if(path==='/messages'||path==='/lessons')htmlOut=await messagesPage();else if(path.startsWith('/admin'))htmlOut=await adminPage(path);else htmlOut=landing();}catch(e){htmlOut=`<div class="auth-wrap"><div class="panel" style="max-width:520px;text-align:center"><h2>Brak dostępnego zasobu</h2><p>${escapeHtml(e.message)}</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div></div>`} $('#app').innerHTML=htmlOut;renderBrandLogos();enhanceHeroCards();bind();window.scrollTo({top:0,behavior:'instant'})}
-function bind(){$$('[data-route]').forEach(e=>e.addEventListener('click',()=>{history.pushState({},'',e.dataset.route);render()}));$$('[data-teacher]').forEach(e=>e.addEventListener('click',()=>toast('Profil dostępny po zalogowaniu jako uczeń')));const auth=$('#authForm');if(auth)auth.addEventListener('submit',async e=>{e.preventDefault();const mode=auth.querySelector('#name')?'register':'login';try{const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value};if(mode==='register'){body.name=auth.querySelector('#name').value.trim();body.role=$('.role-option.active')?.dataset.role||'student'}const data=await api(mode==='register'?'/api/register':'/api/login',{method:'POST',body:JSON.stringify(body)});csrf=data.csrf;user=data.user;history.pushState({},'',data.user.role==='teacher'?'/teacher':data.user.role==='admin'?'/admin':'/student');await render();toast(mode==='register'?'Konto zostało utworzone':'Zalogowano pomyślnie')}catch(e){toast(e.message)}});const profile=$('#profileForm');if(profile)profile.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(profile);const body={name:fd.get('name')};if(user?.role==='teacher'){body.subjects=fd.get('subjects').split(',').map(x=>x.trim()).filter(Boolean);body.level=fd.get('level');body.price=Number(fd.get('price')||0);body.availability=fd.get('availability');body.mode=fd.get('mode');body.location=fd.get('location');body.description=fd.get('description')}try{const data=await api('/api/profile',{method:'PUT',body:JSON.stringify(body)});user=data.user;toast('Profil zapisano')}catch(e){toast(e.message)}});$$('.role-option').forEach(e=>e.addEventListener('click',()=>{$$('.role-option').forEach(x=>x.classList.remove('active'));e.classList.add('active')}));
-$$('[data-admin-toggle]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/user/'+e.dataset.adminToggle+'/toggle')));$$('[data-admin-verify]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/user/'+e.dataset.adminVerify+'/verify')));$$('[data-admin-delete]').forEach(e=>e.addEventListener('click',()=>{if(confirm('Usunąć konto użytkownika?'))adminAction('/api/admin/user/'+e.dataset.adminDelete+'/delete')}));$$('[data-report-close]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/report/'+e.dataset.reportClose+'/close')));$$('[data-category-delete]').forEach(e=>e.addEventListener('click',()=>{if(confirm('Usunąć kategorię?'))adminAction('/api/admin/category/'+e.dataset.categoryDelete+'/delete')}));const cat=$('#categoryForm');if(cat)cat.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/admin/categories',{method:'POST',body:JSON.stringify({name:new FormData(cat).get('name')})});await render();toast('Dodano kategorię')}catch(x){toast(x.message)}});const logout=$('#logout');if(logout)logout.addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST',body:'{}'})}catch(e){}user=null;history.pushState({},'','/');render()});const bell=$('#bell');if(bell)bell.addEventListener('click',()=>toast('Nie masz nowych powiadomień'));const filters=$('#filterSubject');if(filters){filters.addEventListener('change',applyFilters);const level=$('#filterLevel'),price=$('#filterPrice'),mode=$('#filterMode'),location=$('#filterLocation');level?.addEventListener('change',applyFilters);price?.addEventListener('change',applyFilters);mode?.addEventListener('change',applyFilters);location?.addEventListener('input',applyFilters)}}
+function bind(){
+$$('[data-route]').forEach(element=>element.addEventListener('click',()=>{history.pushState({},'',element.dataset.route);render()}));
+$$('[data-teacher]').forEach(element=>element.addEventListener('click',()=>toast('Profil dostępny po zalogowaniu jako uczeń')));
+const auth=$('#authForm');
+if(auth)auth.addEventListener('submit',async event=>{
+ event.preventDefault();
+ if(auth.dataset.emailVerification==='true'){
+  try{
+   const data=await api('/api/login/verify',{method:'POST',body:JSON.stringify({challengeId:auth.dataset.challengeId,code:$('#emailCode',auth).value.trim()})});
+   const createdAccount=auth.dataset.createdAccount==='true';
+   csrf=data.csrf;user=data.user;
+   history.pushState({},'',data.user.role==='teacher'?'/teacher':data.user.role==='admin'?'/admin':'/student');
+   await render();toast(createdAccount?'Konto zostało potwierdzone':'Zalogowano pomyślnie');
+  }catch(error){toast(error.message)}
+  return;
+ }
+ const mode=auth.querySelector('#name')?'register':'login';
+ try{
+  const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value};
+  if(mode==='register'){body.name=auth.querySelector('#name').value.trim();body.role=$('.role-option.active')?.dataset.role||'student'}
+  const data=await api(mode==='register'?'/api/register':'/api/login',{method:'POST',body:JSON.stringify(body)});
+  if(data.verificationRequired){showEmailVerification(auth,data);$('#emailCode',auth).focus();return}
+  csrf=data.csrf;user=data.user;
+  history.pushState({},'',data.user.role==='teacher'?'/teacher':data.user.role==='admin'?'/admin':'/student');
+  await render();toast(mode==='register'?'Konto zostało utworzone':'Zalogowano pomyślnie');
+ }catch(error){toast(error.message)}
+});
+const profile=$('#profileForm');
+if(profile)profile.addEventListener('submit',async event=>{
+ event.preventDefault();
+ const fd=new FormData(profile),body={name:fd.get('name')};
+ if(user?.role==='teacher'){body.subjects=fd.get('subjects').split(',').map(value=>value.trim()).filter(Boolean);body.level=fd.get('level');body.price=Number(fd.get('price')||0);body.availability=fd.get('availability');body.mode=fd.get('mode');body.location=fd.get('location');body.description=fd.get('description')}
+ try{const data=await api('/api/profile',{method:'PUT',body:JSON.stringify(body)});user=data.user;toast('Profil zapisano')}catch(error){toast(error.message)}
+});
+$$('.role-option').forEach(element=>element.addEventListener('click',()=>{$$('.role-option').forEach(option=>option.classList.remove('active'));element.classList.add('active')}));
+$$('[data-admin-toggle]').forEach(element=>element.addEventListener('click',()=>adminAction('/api/admin/user/'+element.dataset.adminToggle+'/toggle')));
+$$('[data-admin-verify]').forEach(element=>element.addEventListener('click',()=>adminAction('/api/admin/user/'+element.dataset.adminVerify+'/verify')));
+$$('[data-admin-delete]').forEach(element=>element.addEventListener('click',()=>{if(confirm('Usunąć konto użytkownika?'))adminAction('/api/admin/user/'+element.dataset.adminDelete+'/delete')}));
+$$('[data-report-close]').forEach(element=>element.addEventListener('click',()=>adminAction('/api/admin/report/'+element.dataset.reportClose+'/close')));
+$$('[data-category-delete]').forEach(element=>element.addEventListener('click',()=>{if(confirm('Usunąć kategorię?'))adminAction('/api/admin/category/'+element.dataset.categoryDelete+'/delete')}));
+const categoryForm=$('#categoryForm');
+if(categoryForm)categoryForm.addEventListener('submit',async event=>{event.preventDefault();try{await api('/api/admin/categories',{method:'POST',body:JSON.stringify({name:new FormData(categoryForm).get('name')})});await render();toast('Dodano kategorię')}catch(error){toast(error.message)}});
+const logout=$('#logout');
+if(logout)logout.addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST',body:'{}'})}catch(error){toast(error.message);return}user=null;history.pushState({},'','/');render()});
+const bell=$('#bell');
+if(bell)bell.addEventListener('click',()=>toast('Nie masz nowych powiadomień'));
+const filters=$('#filterSubject');
+if(filters){filters.addEventListener('change',applyFilters);const level=$('#filterLevel'),price=$('#filterPrice'),mode=$('#filterMode'),location=$('#filterLocation');level?.addEventListener('change',applyFilters);price?.addEventListener('change',applyFilters);mode?.addEventListener('change',applyFilters);location?.addEventListener('input',applyFilters)}
+}
 async function applyFilters(){const f={};if($('#filterSubject')?.value)f.subject=$('#filterSubject').value;if($('#filterLevel')?.value)f.level=$('#filterLevel').value;if($('#filterPrice')?.value)f.price=$('#filterPrice').value;if($('#filterMode')?.value)f.mode=$('#filterMode').value;if($('#filterLocation')?.value)f.location=$('#filterLocation').value;await loadTeachers(f);const grid=$('.results-grid');if(grid)grid.innerHTML=teachers.length?teachers.map(teacherCard).join(''):`<div class="panel empty-state"><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która dołączy!</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`;bind()}
 async function adminAction(path){try{await api(path,{method:'POST',body:'{}'});await render();toast('Zapisano zmianę')}catch(e){toast(e.message)}}
 document.addEventListener('click',event=>{const link=event.target.closest('.mobile-menu-panel a');if(link)link.closest('.mobile-menu').open=false;const button=event.target.closest('[data-toggle-password]');if(!button)return;const input=button.parentElement.querySelector('input');const visible=input.type==='password';input.type=visible?'text':'password';button.textContent=visible?'Ukryj':'Pokaż';button.setAttribute('aria-label',visible?'Ukryj hasło':'Pokaż hasło');button.setAttribute('aria-pressed',String(visible))});
 window.addEventListener('popstate',render);
 (async()=>{try{const d=await api('/api/session');csrf=d.csrf||'';user=d.user||null}catch(e){csrf=''}render()})();
-</script></body></html>""".replace("BASE_URL_PLACEHOLDER", BASE_URL)
+</script></body></html>"""
 
 
 class StudiHandler(BaseHTTPRequestHandler):
@@ -410,9 +671,10 @@ class StudiHandler(BaseHTTPRequestHandler):
 
     def do_HEAD(self):
         path = urlparse(self.path).path
-        if path == "/logo-studi.svg":
+        if path in ("/logo-studi.svg", "/logo-studi.png"):
             self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            content_type = "image/png" if path.endswith(".png") else "image/svg+xml; charset=utf-8"
+            self.send_header("Content-Type", content_type)
             self.end_headers()
         elif path in ("/robots.txt", "/sitemap.xml") or path in ("/", "/index.html"):
             self.send_response(200)
@@ -423,11 +685,13 @@ class StudiHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        if path == "/logo-studi.svg":
-            with open(os.path.join(os.path.dirname(__file__), "logo-studi.svg"), "rb") as logo_file:
+        if path in ("/logo-studi.svg", "/logo-studi.png"):
+            logo_name = "logo-studi.png" if path.endswith(".png") else "logo-studi.svg"
+            with open(os.path.join(os.path.dirname(__file__), logo_name), "rb") as logo_file:
                 data = logo_file.read()
             self.send_response(200)
-            self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
+            content_type = "image/png" if logo_name.endswith(".png") else "image/svg+xml; charset=utf-8"
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "public, max-age=86400")
             self.send_header("X-Content-Type-Options", "nosniff")
@@ -444,7 +708,7 @@ class StudiHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path == "/sitemap.xml":
-            urls = ["", "/register", "/login", "/search", "/privacy"]
+            urls = ["", "/search", "/privacy"]
             body = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(
                 f"<url><loc>{html.escape(BASE_URL+u)}</loc><changefreq>weekly</changefreq></url>" for u in urls
             ) + "</urlset>"
@@ -465,7 +729,14 @@ class StudiHandler(BaseHTTPRequestHandler):
         }
         if path in allowed:
             csrf = self.get_csrf()
-            self.send_html(PAGE.replace("<script>\n", "<script>\n", 1))
+            canonical_path = "" if path in ("/", "/index.html") else path
+            page = PAGE.replace("BASE_URL_PLACEHOLDER", html.escape(BASE_URL + canonical_path))
+            if path in ("/register", "/login", "/student", "/teacher", "/profile", "/messages", "/lessons") or path.startswith("/admin"):
+                page = page.replace(
+                    '<meta name="robots" content="index,follow">',
+                    '<meta name="robots" content="noindex,nofollow">',
+                )
+            self.send_html(page)
         else:
             self.send_error(404, "Nie znaleziono strony")
 
@@ -493,6 +764,10 @@ class StudiHandler(BaseHTTPRequestHandler):
     def handle_api(self, method):
         path = urlparse(self.path).path
         query = parse_qs(urlparse(self.path).query)
+
+        if method in ("POST", "PUT", "DELETE") and not csrf_valid(self):
+            self.send_json(403, {"error":"Nieprawidłowy token CSRF."})
+            return
 
         if method == "GET" and path == "/api/session":
             user = self.current_user()
@@ -541,6 +816,97 @@ class StudiHandler(BaseHTTPRequestHandler):
             self.send_json(200, {"teachers": teachers})
             return
 
+        if method == "POST" and path == "/api/login/verify":
+            data = self.read_json()
+            if not data:
+                self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            challenge_id = str(data.get("challengeId", "")).strip()
+            code = str(data.get("code", "")).strip()
+            if not challenge_id or len(challenge_id) > 100:
+                self.send_json(400, {"error":"Nieprawidłowa próba logowania."}); return
+
+            now = int(time.time())
+            error_status = None
+            error_message = ""
+            user_id = None
+            with db() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("""
+                    SELECT c.*, u.email, u.active
+                    FROM email_login_challenges c
+                    JOIN users u ON u.id=c.user_id
+                    WHERE c.challenge_id=?
+                """, (challenge_id,)).fetchone()
+                if not row:
+                    error_status, error_message = 410, "Ta próba logowania wygasła. Zaloguj się ponownie."
+                elif not row["active"]:
+                    conn.execute(
+                        "UPDATE email_login_challenges SET expires_at=?, code_hash=? WHERE challenge_id=?",
+                        (now, "0" * 64, challenge_id),
+                    )
+                    error_status, error_message = 403, "To konto jest nieaktywne."
+                elif row["expires_at"] <= now:
+                    error_status, error_message = 410, "Kod wygasł. Zaloguj się ponownie."
+                elif re.fullmatch(r"\d{6}", code) and hmac.compare_digest(
+                    email_code_hash(challenge_id, code), row["code_hash"]
+                ):
+                    target_email = row["pending_email"] or row["email"]
+                    if target_email != row["email"] and conn.execute(
+                        "SELECT 1 FROM users WHERE email=? AND id<>?",
+                        (target_email, row["user_id"]),
+                    ).fetchone():
+                        error_status, error_message = 409, "Konto z tym adresem e-mail już istnieje."
+                    else:
+                        if target_email != row["email"]:
+                            conn.execute("UPDATE users SET email=? WHERE id=?", (target_email, row["user_id"]))
+                            conn.execute("DELETE FROM sessions WHERE user_id=?", (row["user_id"],))
+                        conn.execute("""
+                            UPDATE email_login_challenges
+                            SET code_hash=?, pending_email='', expires_at=?
+                            WHERE challenge_id=?
+                        """, ("0" * 64, now, challenge_id))
+                        user_id = row["user_id"]
+                else:
+                    attempts = row["attempts"] + 1
+                    if attempts >= EMAIL_CODE_MAX_ATTEMPTS:
+                        conn.execute("""
+                            UPDATE email_login_challenges
+                            SET code_hash=?, pending_email='', attempts=?, expires_at=?
+                            WHERE challenge_id=?
+                        """, ("0" * 64, attempts, now, challenge_id))
+                        error_status, error_message = 429, "Wykorzystano limit prób. Zaloguj się ponownie."
+                    else:
+                        conn.execute(
+                            "UPDATE email_login_challenges SET attempts=? WHERE challenge_id=?",
+                            (attempts, challenge_id),
+                        )
+                        error_status, error_message = 401, "Nieprawidłowy kod."
+            if error_status:
+                self.send_json(error_status, {"error":error_message}); return
+            self.create_session(user_id)
+            return
+
+        if method == "POST" and path in ("/api/login/resend", "/api/login/change-email"):
+            data = self.read_json()
+            if not data:
+                self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            challenge_id = str(data.get("challengeId", "")).strip()
+            if not challenge_id or len(challenge_id) > 100:
+                self.send_json(400, {"error":"Nieprawidłowa próba logowania."}); return
+            new_email = None
+            if path == "/api/login/change-email":
+                new_email = str(data.get("email", "")).strip().lower()
+                if len(new_email) > 254 or not valid_email(new_email):
+                    self.send_json(400, {"error":"Podaj poprawny adres e-mail."}); return
+            try:
+                destination = send_challenge_code(challenge_id, new_email)
+            except LoginChallengeError as error:
+                self.send_json(error.status, {"error":str(error)}); return
+            except EmailDeliveryError as error:
+                self.send_json(503, {"error":str(error)}); return
+            self.send_json(200, {"email":destination})
+            return
+
         if method == "POST" and path == "/api/register":
             data = self.read_json()
             if not data:
@@ -549,7 +915,7 @@ class StudiHandler(BaseHTTPRequestHandler):
             email = str(data.get("email","")).strip().lower()
             password = str(data.get("password",""))
             role = str(data.get("role","student"))
-            if len(name)<2 or len(name)>100 or "@" not in email or len(email)>254:
+            if len(name)<2 or len(name)>100 or not valid_email(email) or len(email)>254:
                 self.send_json(400, {"error":"Podaj poprawne imię i adres e-mail."}); return
             if len(password)<6:
                 self.send_json(400, {"error":"Hasło musi mieć co najmniej 6 znaków."}); return
@@ -563,6 +929,25 @@ class StudiHandler(BaseHTTPRequestHandler):
                     VALUES(?,?,?,?,?,0,1,?)
                 """, (name,email,password_hash(password),role,"[]",int(time.time())))
                 user_id = cursor.lastrowid
+            if EMAIL_OTP_ENABLED:
+                try:
+                    challenge_id, destination = begin_login_challenge(user_id, email, self.client_address[0])
+                except LoginChallengeError as error:
+                    with db() as conn:
+                        conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+                    self.send_json(error.status, {"error":str(error)}); return
+                except EmailDeliveryError as error:
+                    with db() as conn:
+                        conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+                    self.send_json(503, {"error":str(error)}); return
+                self.send_json(200, {
+                    "verificationRequired":True,
+                    "challengeId":challenge_id,
+                    "email":destination,
+                    "expiresIn":EMAIL_CODE_TTL,
+                    "createdAccount":True,
+                })
+                return
             self.create_session(user_id)
             return
 
@@ -583,6 +968,21 @@ class StudiHandler(BaseHTTPRequestHandler):
                 conn.execute("INSERT INTO login_attempts(email,ip,success,created_at) VALUES(?,?,?,?)",(email,ip,int(valid),int(time.time())))
             if not valid:
                 self.send_json(401, {"error":"Nieprawidłowy e-mail lub hasło."}); return
+            if EMAIL_OTP_ENABLED:
+                try:
+                    challenge_id, destination = begin_login_challenge(row["id"], email, ip)
+                except LoginChallengeError as error:
+                    self.send_json(error.status, {"error":str(error)}); return
+                except EmailDeliveryError as error:
+                    self.send_json(503, {"error":str(error)}); return
+                self.send_json(200, {
+                    "verificationRequired":True,
+                    "challengeId":challenge_id,
+                    "email":destination,
+                    "expiresIn":EMAIL_CODE_TTL,
+                    "createdAccount":False,
+                })
+                return
             self.create_session(row["id"])
             return
 
