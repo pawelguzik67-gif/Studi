@@ -633,16 +633,16 @@ PAGE = r"""<!doctype html>
    }
    .auth-aside{
      position:relative;isolation:isolate;overflow:hidden;
-     background:linear-gradient(150deg,#5579ac 0%,#344f72 100%);
-     color:#fff
+     background:linear-gradient(150deg,#f4f8fc 0%,#e6eff7 100%);
+     color:#263548
    }
    .auth-aside:before,.auth-aside:after{
      content:"";position:absolute;z-index:0;border-radius:50%;pointer-events:none
    }
    .auth-aside>*{position:relative;z-index:1}
-   .auth-aside:before{width:270px;height:270px;right:-125px;top:-105px;border:38px solid rgba(255,255,255,.1)}
-   .auth-aside:after{width:210px;height:210px;left:-110px;bottom:-115px;background:rgba(255,255,255,.08)}
-   .auth-aside p{color:#e2ebf4}
+   .auth-aside:before{width:270px;height:270px;right:-125px;top:-105px;border:38px solid rgba(79,117,184,.1)}
+   .auth-aside:after{width:210px;height:210px;left:-110px;bottom:-115px;background:rgba(79,117,184,.07)}
+   .auth-aside p{color:#60748a}
    .auth-form{background:#fff}
    .footer{background:#2c3d50;color:#f5f8fb}
    .footer p{color:#d2dce6}
@@ -723,7 +723,7 @@ function landing(){return `<div class="hero-wrap">${headerLanding()}<main><secti
 <section class="section section-alt" id="misja"><div class="shell mission"><div class="mission-copy"><h2>Technologia dla dobra edukacji.</h2><p>Studi powstało, aby robić życie prostszym. Chcemy ułatwiać naukę, pomagać ludziom zdobywać wiedzę i budować relacje oparte na cierpliwości i szacunku.</p><button class="btn btn-primary" data-route="/register">Wspieraj misję Studi</button></div><div class="mission-list"><article class="value-card"><div class="benefit-icon">01</div><div><h3>Dostępność</h3><p>Edukacja ma być łatwiejsza do znalezienia i zrozumiała dla każdego.</p></div></article><article class="value-card"><div class="benefit-icon">02</div><div><h3>Zaufanie</h3><p>Treści i kontakty powinny być jasne, uczciwe i oparte na prawdziwych profilach.</p></div></article><article class="value-card"><div class="benefit-icon">03</div><div><h3>Wspólnota</h3><p>Nie jesteśmy nastawieni na zysk — rozwój każdej osoby wzmacnia całą społeczność.</p></div></article></div></div></section>
 ${footer()}</div>`}
 function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="#misja">O projekcie</a><a href="mailto:pawel@topkey.pl">Kontakt</a><a href="/privacy">Polityka prywatności</a></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a><a href="/register">Dołącz do społeczności</a></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
-function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src=brand.closest('.auth-aside, .footer')?'/logo-studi-white.png?v=1':'/logo-studi.png?v=2';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
+function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src=brand.closest('.footer')?'/logo-studi-white.png?v=1':'/logo-studi.png?v=3';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
 function enhanceHeroCards(){const destinations=[['/register?role=student','Zarejestruj się jako uczeń'],['/search','Znajdź korepetytorów'],['/register?role=teacher','Zarejestruj się jako korepetytor']];$$('.hero-card .person').forEach((card,index)=>{const link=document.createElement('a');link.className=card.className;link.href=destinations[index][0];link.setAttribute('aria-label',destinations[index][1]);link.innerHTML=card.innerHTML;card.replaceWith(link)})}
 function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
 function dashTop(title='Studi'){return `<div class="dash-top"><button type="button" class="brand dash-brand" data-route="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></button><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell" aria-label="Powiadomienia">${icons.bell}</button><button type="button" class="top-profile" data-route="/profile" aria-label="Otwórz profil użytkownika"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase())}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></button></div></div>`}
