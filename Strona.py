@@ -1,0 +1,605 @@
+import hashlib
+import hmac
+import html
+import json
+import os
+import secrets
+import sqlite3
+import sys
+import time
+from http import cookies
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+
+HOST = "0.0.0.0"
+PORT = int(os.getenv("PORT", "8000"))
+BASE_URL = os.getenv("BASE_URL", "http://127.0.0.1:8000").rstrip("/")
+DB_PATH = os.getenv("STUDI_DB", os.path.join(os.path.dirname(__file__), "studi.sqlite3"))
+COOKIE_SECRET = os.getenv("STUDI_COOKIE_SECRET") or secrets.token_hex(32)
+SESSION_TTL = 60 * 60 * 12
+
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def init_db():
+    with db() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('student','teacher','admin')),
+                subjects TEXT NOT NULL DEFAULT '[]',
+                level TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT '',
+                location TEXT NOT NULL DEFAULT '',
+                price INTEGER NOT NULL DEFAULT 0,
+                description TEXT NOT NULL DEFAULT '',
+                availability TEXT NOT NULL DEFAULT '',
+                verified INTEGER NOT NULL DEFAULT 0 CHECK(verified IN (0,1)),
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS favorites (
+                user_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                PRIMARY KEY(user_id, teacher_id),
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_id INTEGER NOT NULL,
+                receiver_id INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(receiver_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS reports (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                reporter_id INTEGER,
+                target_id INTEGER,
+                reason TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(reporter_id) REFERENCES users(id) ON DELETE SET NULL,
+                FOREIGN KEY(target_id) REFERENCES users(id) ON DELETE SET NULL
+            );
+            CREATE TABLE IF NOT EXISTS categories (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE
+            );
+            CREATE TABLE IF NOT EXISTS login_attempts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                email TEXT NOT NULL,
+                ip TEXT NOT NULL,
+                success INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_users_role ON users(role)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_users ON messages(sender_id, receiver_id)")
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (int(time.time()),))
+        count = conn.execute("SELECT COUNT(*) FROM categories").fetchone()[0]
+        if count == 0:
+            conn.executemany("INSERT INTO categories(name) VALUES (?)", [
+                ("Matematyka",), ("Język angielski",), ("Fizyka",),
+                ("Chemia",), ("Informatyka",), ("Inne",)
+            ])
+    create_admin_from_environment()
+
+
+def password_hash(password):
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 250000)
+    return "pbkdf2_sha256$250000$" + salt.hex() + "$" + digest.hex()
+
+
+def password_check(password, encoded):
+    try:
+        algorithm, iterations, salt_hex, digest_hex = encoded.split("$")
+        if algorithm != "pbkdf2_sha256":
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), int(iterations))
+        return hmac.compare_digest(digest.hex(), digest_hex)
+    except (ValueError, TypeError):
+        return False
+
+
+def create_admin_from_environment():
+    email = os.getenv("STUDI_ADMIN_EMAIL", "").strip().lower()
+    password = os.getenv("STUDI_ADMIN_PASSWORD", "")
+    if not email or not password:
+        return
+    if len(password) < 12:
+        raise RuntimeError("STUDI_ADMIN_PASSWORD musi mieć co najmniej 12 znaków.")
+    with db() as conn:
+        if not conn.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+            conn.execute("""
+                INSERT INTO users(name,email,password_hash,role,verified,active,created_at)
+                VALUES(?,?,?,?,1,1,?)
+            """, ("Administrator", email, password_hash(password), "admin", int(time.time())))
+
+
+def signed_user_id(token):
+    if not token:
+        return None
+    with db() as conn:
+        row = conn.execute("""
+            SELECT u.*, s.expires_at FROM sessions s
+            JOIN users u ON u.id=s.user_id
+            WHERE s.token=? AND s.expires_at>?
+        """, (token, int(time.time()))).fetchone()
+        return dict(row) if row else None
+
+
+def csrf_valid(handler):
+    header = handler.headers.get("X-CSRF-Token", "")
+    cookie = handler.cookies.get("studi_csrf")
+    return bool(header and cookie and hmac.compare_digest(header, cookie.value))
+
+
+init_db()
+
+
+PAGE = r"""<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Studi — bezpłatna platforma korepetytorów non-profit</title>
+  <meta name="description" content="Studi to projekt non-profit, który pomaga uczniom znaleźć korepetytorów i ułatwia dzielenie się wiedzą.">
+  <meta name="theme-color" content="#6750b4">
+  <link rel="canonical" href="BASE_URL_PLACEHOLDER">
+  <meta property="og:title" content="Studi — nauka bliżej ludzi">
+  <meta property="og:description" content="Łączymy uczniów z korepetytorami. Prościej, bliżej i dla dobra edukacji.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="BASE_URL_PLACEHOLDER">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root{--ink:#24243a;--muted:#717389;--line:#e9e8ef;--surface:#fff;--bg:#f8f8fb;--primary:#6750b4;--primary2:#55409e;--lav:#f1eefb;--green:#2d9b79;--shadow:0 16px 44px rgba(46,40,79,.08)}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;font-family:"DM Sans",sans-serif;color:var(--ink);background:var(--bg)}button,input,select,textarea{font:inherit}button,a{-webkit-tap-highlight-color:transparent}a{color:inherit;text-decoration:none}.shell{max-width:1180px;margin:auto;padding-left:24px;padding-right:24px}.topbar{height:78px;display:flex;align-items:center;justify-content:space-between}.brand{display:flex;align-items:center;gap:10px;font-family:"Manrope";font-size:22px;font-weight:800}.mark{width:38px;height:38px;border-radius:12px;background:var(--primary);color:white;display:grid;place-items:center;box-shadow:0 8px 18px rgba(103,80,180,.18)}.nav{display:flex;align-items:center;gap:26px;color:#626477;font-size:14px;font-weight:600}.nav a:hover{color:var(--primary)}.actions{display:flex;gap:9px}.btn{height:44px;border:0;border-radius:11px;padding:0 17px;display:inline-flex;align-items:center;justify-content:center;gap:8px;font-weight:700;cursor:pointer;transition:.18s ease;background:white;color:var(--ink)}.btn:hover{transform:translateY(-1px)}.btn-primary{background:var(--primary);color:white;box-shadow:0 9px 22px rgba(103,80,180,.16)}.btn-primary:hover{background:var(--primary2)}.btn-outline{border:1px solid var(--line)}.btn-soft{background:var(--lav);color:var(--primary)}.btn-small{height:38px;padding:0 13px;font-size:13px}.icon-btn{width:42px;height:42px;border:1px solid var(--line);border-radius:11px;background:white;display:grid;place-items:center;cursor:pointer}.hero-wrap{background:linear-gradient(180deg,#fff 0%,#fbfbfd 100%)}.hero{min-height:580px;display:grid;grid-template-columns:1.08fr .92fr;align-items:center;gap:54px;padding-top:44px;padding-bottom:64px}.eyebrow{display:inline-flex;border-radius:999px;background:#edf7f3;color:#258163;padding:8px 12px;font-size:13px;font-weight:800}.hero h1,.section-title,.welcome h1,.auth h2,.panel h2{font-family:"Manrope";margin:0}.hero h1{font-size:58px;line-height:1.06;letter-spacing:-3.2px;margin:20px 0 18px}.accent{color:var(--primary)}.hero-copy{max-width:590px;color:var(--muted);font-size:18px;line-height:1.65}.hero-actions{display:flex;gap:11px;margin-top:28px}.hero-actions .btn{height:52px;padding:0 21px}.hero-note{margin-top:16px;color:#858798;font-size:13px}.hero-card{background:white;border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);padding:22px;position:relative}.hero-card:before{content:"";position:absolute;inset:-18px 20px auto -18px;height:150px;border-radius:24px;background:#ece8f8;z-index:-1;transform:rotate(-3deg)}.demo-badge{display:inline-flex;padding:7px 9px;border-radius:8px;background:#fff4d6;color:#8a6818;font-size:11px;font-weight:800}.people{display:flex;flex-direction:column;gap:12px;margin-top:18px}.person{display:flex;align-items:center;gap:11px;padding:12px;border:1px solid var(--line);border-radius:14px}.avatar{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--lav);color:var(--primary);font-weight:800}.person div:last-child{margin-left:auto;text-align:right}.person small{display:block;color:var(--muted);margin-top:3px}.section{padding-top:74px;padding-bottom:74px}.section-alt{background:white;border-top:1px solid #f0eff4;border-bottom:1px solid #f0eff4}.section-head{display:flex;align-items:end;justify-content:space-between;margin-bottom:26px}.section-title{font-size:32px;letter-spacing:-1.4px}.section-head p{margin:7px 0 0;color:var(--muted)}.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.benefit,.step,.value-card,.teacher-card,.panel,.filter-panel{background:white;border:1px solid var(--line);border-radius:18px}.benefit,.step,.value-card{padding:24px}.benefit-icon,.step-num{width:44px;height:44px;border-radius:13px;background:var(--lav);color:var(--primary);display:grid;place-items:center;font-weight:800;margin-bottom:18px}.benefit h3,.step h3,.value-card h3{font-family:"Manrope";margin:0 0 8px;font-size:17px}.benefit p,.step p,.value-card p{margin:0;color:var(--muted);line-height:1.58;font-size:14px}.empty-state{grid-column:1/-1;padding:40px 24px;text-align:center}.empty-state h3{font-family:"Manrope";font-size:20px;margin:10px 0 7px}.empty-state p{color:var(--muted);margin:0 0 18px}.mission{display:grid;grid-template-columns:1fr 1fr;gap:48px;align-items:center}.mission-copy h2{font-family:"Manrope";font-size:38px;letter-spacing:-1.8px;margin:0 0 16px}.mission-copy p{color:var(--muted);line-height:1.75}.mission-list{display:grid;gap:10px}.value-card{display:flex;gap:14px}.value-card .benefit-icon{flex:0 0 44px;margin:0}.teacher-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}.teacher-card{padding:16px}.teacher-top{display:flex;gap:12px;align-items:center}.teacher-card h3{margin:0 0 3px;font-size:16px}.teacher-card p{color:var(--muted);font-size:13px;line-height:1.5}.teacher-meta{display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line);padding-top:12px}.muted{color:var(--muted)}.footer{background:#24243a;color:white}.footer-inner{padding-top:38px;padding-bottom:38px;display:grid;grid-template-columns:1.5fr 1fr 1fr;gap:30px}.footer p{color:#bbbace;line-height:1.65}.footer h4{margin:0 0 12px}.footer-links{display:grid;gap:9px;color:#d2d0de;font-size:14px}.bottom-footer{border-top:1px solid rgba(255,255,255,.1);padding:18px 24px;color:#aaa8ba;font-size:12px;display:flex;justify-content:space-between}
+    .dashboard{min-height:100vh;background:var(--bg)}.sidebar{position:fixed;z-index:20;left:0;top:0;bottom:0;width:230px;background:white;border-right:1px solid var(--line);padding:22px 16px;display:flex;flex-direction:column}.sidebar .brand{padding:3px 8px 28px}.side-nav{display:flex;flex-direction:column;gap:5px}.side-link{height:48px;border-radius:11px;padding:0 13px;display:flex;align-items:center;gap:12px;color:#74778a;font-size:14px;font-weight:700;cursor:pointer;border:0;background:none;width:100%;text-align:left}.side-link.active,.side-link:hover{background:var(--lav);color:var(--primary)}.side-bottom{margin-top:auto}.dash-main{margin-left:230px;min-height:100vh}.dash-top{height:76px;background:white;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 34px;position:sticky;top:0;z-index:10}.dash-search{width:min(420px,45%);position:relative}.dash-search input{width:100%;height:44px;border:1px solid var(--line);border-radius:11px;padding:0 42px;background:#fafafa;outline:none}.dash-search span{position:absolute;left:14px;top:11px;color:#989aaa}.top-profile{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700}.content{max-width:1120px;margin:auto;padding:32px 34px 50px}.welcome{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:24px}.welcome h1{font-size:34px;letter-spacing:-1.5px;margin:0 0 7px}.welcome p{color:var(--muted);margin:0}.filter-panel{padding:16px;display:grid;grid-template-columns:1.3fr repeat(4,1fr) auto;gap:9px;margin-bottom:24px}.field label{display:block;font-size:11px;font-weight:800;color:#8b8d9b;margin:0 0 6px 5px}.field input,.field select,.field textarea{width:100%;height:44px;border:1px solid var(--line);border-radius:10px;background:white;padding:0 11px;color:var(--ink);outline:none}.field textarea{height:100px;padding:10px;resize:vertical}.field input:focus,.field select:focus,.field textarea:focus{border-color:#aa9bd7;box-shadow:0 0 0 3px var(--lav)}.filter-panel .btn{align-self:end;height:44px}.dash-grid{display:grid;grid-template-columns:2fr 1fr;gap:18px}.panel{padding:18px}.panel-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}.panel-head h3{margin:0;font-family:"Manrope";font-size:17px}.panel-head button{border:0;background:none;color:var(--primary);font-weight:800;cursor:pointer}.teacher-row{display:flex;gap:12px;align-items:center;padding:11px 0;border-top:1px solid #f1f1f5}.teacher-row:first-of-type{border-top:0}.teacher-row-info{flex:1}.teacher-row-info h4{margin:0 0 3px;font-size:14px}.teacher-row-info p{margin:0;font-size:12px;color:var(--muted)}.search-layout{display:grid;grid-template-columns:250px 1fr;gap:18px}.filters{height:max-content}.filters .field{margin-bottom:12px}.results-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.profile-hero{background:white;border:1px solid var(--line);border-radius:22px;padding:24px;display:grid;grid-template-columns:auto 1fr auto;gap:18px}.profile-hero .avatar{width:94px;height:94px;border-radius:24px;font-size:28px}.profile-hero h1{font-size:30px;margin:0 0 7px}.profile-actions{display:flex;gap:8px}.profile-body{display:grid;grid-template-columns:1.6fr .8fr;gap:18px;margin-top:18px}.auth-wrap{min-height:100vh;background:linear-gradient(135deg,#faf9ff,#f3f6fb);display:grid;place-items:center;padding:24px}.auth-card{width:min(900px,100%);min-height:560px;background:white;border-radius:26px;box-shadow:var(--shadow);display:grid;grid-template-columns:.85fr 1.15fr;overflow:hidden}.auth-aside{background:var(--primary);color:white;padding:38px;display:flex;flex-direction:column;justify-content:space-between}.auth-aside h2{font-size:34px;line-height:1.15;margin:40px 0 14px}.auth-aside p{color:#ece8fb;line-height:1.6}.auth-form{padding:38px 46px}.auth-form h2{font-size:28px;margin-bottom:6px}.auth-form>p{color:var(--muted);margin-bottom:20px}.auth-form .field{margin-bottom:13px}.auth-form .btn{width:100%;height:48px}.role-options{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0 16px}.role-option{border:1px solid var(--line);border-radius:13px;padding:14px;cursor:pointer}.role-option.active{border-color:var(--primary);background:var(--lav)}.role-option strong{display:block;margin-bottom:4px}.role-option span{font-size:12px;color:var(--muted)}.toast{position:fixed;right:24px;bottom:24px;background:#24243a;color:white;border-radius:11px;padding:13px 16px;font-size:13px;box-shadow:var(--shadow);z-index:100}.modal-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}.admin-table{width:100%;border-collapse:collapse;font-size:13px}.admin-table th{text-align:left;color:var(--muted);padding:10px;border-bottom:1px solid var(--line)}.admin-table td{padding:12px 10px;border-bottom:1px solid #f2f1f5}.admin-table-wrap{overflow:auto}
+    @media(max-width:980px){.nav{display:none}.hero{grid-template-columns:1fr}.hero-card{display:none}.hero h1{font-size:48px}.grid3,.teacher-grid{grid-template-columns:repeat(2,1fr)}.sidebar{width:82px;padding:22px 12px}.sidebar .brand span,.side-link span,.side-bottom span{display:none}.side-link{justify-content:center;padding:0}.dash-main{margin-left:82px}.filter-panel{grid-template-columns:repeat(3,1fr)}.search-layout{grid-template-columns:210px 1fr}}
+    @media(max-width:720px){.topbar{height:68px}.actions .btn-outline{display:none}.hero{min-height:auto;padding-top:36px}.hero h1{font-size:42px;letter-spacing:-2px}.hero-copy{font-size:16px}.hero-actions{flex-direction:column}.hero-actions .btn{width:100%}.grid3,.teacher-grid,.mission{grid-template-columns:1fr}.section{padding-top:48px;padding-bottom:48px}.section-head{align-items:flex-start}.footer-inner{grid-template-columns:1fr}.bottom-footer{flex-direction:column;gap:8px}.sidebar{left:0;right:0;top:auto;width:auto;height:68px;bottom:0;border-right:0;border-top:1px solid var(--line);padding:7px 12px;display:block}.sidebar .brand,.side-bottom{display:none}.side-nav{flex-direction:row;justify-content:space-around}.side-link{width:58px;height:54px}.dash-main{margin-left:0;padding-bottom:68px}.dash-top{height:68px;padding:0 18px}.dash-search{display:none}.content{padding:24px 16px 40px}.welcome h1{font-size:27px}.welcome .btn{display:none}.filter-panel{grid-template-columns:1fr 1fr}.filter-panel .field:first-child,.filter-panel .btn{grid-column:1/-1}.dash-grid{grid-template-columns:1fr}.search-layout{grid-template-columns:1fr}.filters{display:grid;grid-template-columns:1fr 1fr}.filters h3{grid-column:1/-1}.results-grid{grid-template-columns:1fr}.profile-hero{grid-template-columns:auto 1fr}.profile-actions{grid-column:1/-1}.profile-body{grid-template-columns:1fr}.auth-card{grid-template-columns:1fr}.auth-aside{display:none}.auth-form{padding:30px 20px}.modal-grid{grid-template-columns:1fr}.role-options{grid-template-columns:1fr}}
+  </style>
+</head>
+<body><div id="app"></div><script>
+const $=(s,p=document)=>p.querySelector(s), $$=(s,p=document)=>[...p.querySelectorAll(s)];
+const icons={
+ search:'<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>',
+ home:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>',
+ users:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="7" r="4"/><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><path d="M16 3a4 4 0 010 8"/></svg>',
+ heart:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.8 4.6a5.5 5.5 0 00-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 00-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 000-7.8z"/></svg>',
+ message:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a4 4 0 01-4 4H8l-5 3V7a4 4 0 014-4h10a4 4 0 014 4z"/></svg>',
+ calendar:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg>',
+ profile:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0116 0"/></svg>',
+ bell:'<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 00-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>'
+};
+let csrf='',user=null,teachers=[],categories=[];
+function escapeHtml(v=''){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML}
+async function api(path,options={}){options.headers=options.headers||{};if(options.method&&options.method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-CSRF-Token']=csrf}const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'Wystąpił błąd');return data}
+function toast(t){const e=document.createElement('div');e.className='toast';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2600)}
+function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="nav"><a href="#jak-dziala">Jak działa</a><a href="#korzysci">Dla kogo</a><a href="#misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></header>`}
+function landing(){return `<div class="hero-wrap">${headerLanding()}<main><section class="hero shell"><div><div class="eyebrow">Projekt non-profit · edukacja dla wszystkich</div><h1>Ucz się łatwiej.<br><span class="accent">Pomagaj innym.</span></h1><p class="hero-copy">Studi to platforma, która pomaga uczniom znaleźć korepetytorów i osobom z wiedzą dzielić się nią z innymi. Naszym celem jest ułatwić naukę i uprościć życie ludzi.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div><div class="hero-note">Bez zysku. Z myślą o ludziach i dostępnej edukacji.</div></div><div class="hero-card"><span class="demo-badge">Jak działa platforma</span><div class="people"><div class="person"><div class="avatar">UC</div><div><strong>Uczeń</strong><small>szuka wsparcia</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">ST</div><div><strong>Studi</strong><small>łączy potrzeby</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">KO</div><div><strong>Korepetytor</strong><small>dzieli się wiedzą</small></div><div><strong>✓</strong></div></div></div></div></section></main></div>
+<section class="section section-alt" id="jak-dziala"><div class="shell"><div class="section-head"><div><h2 class="section-title">Jak działa Studi?</h2><p>Prosty sposób na znalezienie wsparcia lub możliwości nauczania.</p></div></div><div class="grid3"><article class="step"><div class="step-num">1</div><h3>Wybierz swoją rolę</h3><p>Zarejestruj się jako uczeń szukający pomocy lub korepetytor chcący dzielić się wiedzą.</p></article><article class="step"><div class="step-num">2</div><h3>Połącz potrzeby</h3><p>Uczniowie filtrują przedmioty i poziomy, a nauczyciele prezentują swoją ofertę i dostępność.</p></article><article class="step"><div class="step-num">3</div><h3>Rozpocznij naukę</h3><p>Znajdź właściwą osobę, wyślij wiadomość i ustalcie zajęcia online lub stacjonarnie.</p></article></div></div></section>
+<section class="section" id="korzysci"><div class="shell"><div class="section-head"><div><h2 class="section-title">Korzyści dla wszystkich</h2><p>Jedna społeczność, wspólny cel: rozwój i dostęp do wiedzy.</p></div></div><div class="grid3"><article class="benefit"><div class="benefit-icon">UC</div><h3>Dla uczniów</h3><p>Znajduj korepetytorów według przedmiotu, poziomu, ceny i formy zajęć.</p></article><article class="benefit"><div class="benefit-icon">NA</div><h3>Dla nauczycieli</h3><p>Oferuj swoje doświadczenie, buduj profil i poznawaj uczniów potrzebujących wsparcia.</p></article><article class="benefit"><div class="benefit-icon">NP</div><h3>Dla społeczeństwa</h3><p>Wspieraj dostępniejszą edukację i tworzymy przyjazną platformę bez nastawienia na zysk.</p></article></div></div></section>
+<section class="section section-alt" id="misja"><div class="shell mission"><div class="mission-copy"><h2>Technologia dla dobra edukacji.</h2><p>Studi powstało, aby robić życie prostszym. Chcemy ułatwiać naukę, pomagać ludziom zdobywać wiedzę i budować relacje oparte na cierpliwości i szacunku.</p><button class="btn btn-primary" data-route="/register">Wspieraj misję Studi</button></div><div class="mission-list"><article class="value-card"><div class="benefit-icon">01</div><div><h3>Dostępność</h3><p>Edukacja ma być łatwiejsza do znalezienia i zrozumiała dla każdego.</p></div></article><article class="value-card"><div class="benefit-icon">02</div><div><h3>Zaufanie</h3><p>Treści i kontakty powinny być jasne, uczciwe i oparte na prawdziwych profilach.</p></div></article><article class="value-card"><div class="benefit-icon">03</div><div><h3>Wspólnota</h3><p>Nie jesteśmy nastawieni na zysk — rozwój każdej osoby wzmacnia całą społeczność.</p></div></article></div></div></section>
+${footer()}</div>`}
+function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><div class="brand"><span class="mark">S</span><span>Studi</span></div><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="#misja">O projekcie</a><a href="mailto:kontakt@studi.pl">Kontakt</a><button style="border:0;background:none;color:inherit;padding:0;text-align:left;cursor:pointer" data-route="/privacy">Polityka prywatności</button></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:kontakt@studi.pl">kontakt@studi.pl</a><button style="border:0;background:none;color:inherit;padding:0;text-align:left;cursor:pointer" data-route="/register">Dołącz do społeczności</button></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
+function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
+function dashTop(title='Studi'){return `<div class="dash-top"><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell">${icons.bell}</button><div class="top-profile"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperName||'U')}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></div></div></div>`}
+function authPage(mode='register'){return `<div class="auth-wrap"><div class="auth-card"><aside class="auth-aside"><button class="brand" data-route="/" style="border:0;background:none;color:white;cursor:pointer"><span class="mark" style="background:white;color:var(--primary)">S</span><span>Studi</span></button><div><h2>Nauka idzie łatwiej, gdy masz wsparcie.</h2><p>Projekt non-profit łączący ludzi chcących się nauczyć z osobami chętnymi dzielić się wiedzą.</p></div><small>© 2026 Studi</small></aside><form class="auth-form" id="authForm"><h2>${mode==='register'?'Dołącz do Studi':'Zaloguj się do Studi'}</h2><p>${mode==='register'?'Stwórz konto i zacznij swoją edukacyjną drogę.':'Witaj ponownie.'}</p>${mode==='register'?`<label style="font-size:11px;font-weight:800;color:#8b8d9b">Kim jesteś?</label><div class="role-options"><div class="role-option active" data-role="student"><strong>Uczeń</strong><span>Szukam korepetytora</span></div><div class="role-option" data-role="teacher"><strong>Korepetytor</strong><span>Chcę uczyć innych</span></div></div><div class="field"><label>Imię i nazwisko</label><input id="name" name="name" required autocomplete="name" maxlength="100"></div>`:''}<div class="field"><label>Adres e-mail</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="254"></div><div class="field"><label>Hasło</label><input id="password" name="password" type="password" required minlength="${mode==='register'?6:1}" autocomplete="${mode==='register'?'new-password':'current-password'}"></div><button class="btn btn-primary" type="submit">${mode==='register'?'Utwórz konto':'Zaloguj się'}</button><p style="text-align:center;color:var(--muted);font-size:13px">${mode==='register'?'Masz już konto?':'Nie masz jeszcze konta?'} <button type="button" class="btn-soft" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800" data-route="${mode==='register'?'/login':'/register'}">${mode==='register'?'Zaloguj się':'Dołącz do Studi'}</button></p></form></div></div>`}
+function teacherCard(t){return `<article class="teacher-card"><div class="teacher-top"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div><h3>${escapeHtml(t.name)}</h3><div class="muted" style="font-size:12px">${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</div></div></div><p>${escapeHtml(t.description||'Korepetytor zarejestrowany na platformie Studi.')}</p><div class="teacher-meta"><div><strong>${t.price?escapeHtml(t.price)+' zł':'Cena do ustalenia'}</strong> <span class="muted" style="font-size:12px">/ godz.</span></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Zobacz profil</button></div></article>`}
+async function searchPage(favorites=false){await loadTeachers();await loadCategories();const list=favorites?teachers.filter(t=>t.favorite):teachers;return `<div class="dashboard">${sidebar(user?.role||'student')}<main class="dash-main">${dashTop()}<div class="content"><div class="welcome"><div><h1>${favorites?'Ulubieni korepetytorzy':'Znajdź korepetytora'}</h1><p>Wyświetlamy wyłącznie zarejestrowanych użytkowników.</p></div><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div><div class="search-layout"><aside class="panel filters"><h3>Filtry</h3><div class="field"><label>Przedmiot</label><select id="filterSubject"><option value="">Wszystkie</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select id="filterLevel"><option value="">Wszystkie</option><option>Szkoła podstawowa</option><option>Szkoła średnia</option><option>Matura</option><option>Studia</option></select></div><div class="field"><label>Cena</label><select id="filterPrice"><option value="">Dowolna</option><option value="70">Do 70 zł</option><option value="100">Do 100 zł</option><option value="150">Do 150 zł</option></select></div><div class="field"><label>Forma zajęć</label><select id="filterMode"><option value="">Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Lokalizacja</label><input id="filterLocation" placeholder="Miasto"></div></aside><div class="results-grid">${list.length?list.map(teacherCard).join(''):`<div class="panel empty-state"><div style="font-size:32px">👋</div><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która pomoże innym się rozwijać.</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`}</div></div></div></main></div>`}
+async function loadTeachers(filters={}){try{const q=new URLSearchParams(filters);teachers=(await api('/api/teachers?'+q)).teachers}catch(e){teachers=[]}}
+async function loadCategories(){try{categories=(await api('/api/categories')).categories}catch(e){categories=[]}}
+function sidebarLayout(role,content){return `<div class="dashboard">${sidebar(role)}<main class="dash-main">${dashTop()}<div class="content">${content}</div></main></div>`}
+async function studentDashboard(){await loadTeachers({limit:6});const no=teachers.length===0;return sidebarLayout('student',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Co dziś chcesz opanować?</h1><p>Znajdź korepetytora dopasowanego do Twoich potrzeb.</p></div><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button></div><div class="filter-panel"><div class="field"><label>Przedmiot</label><select><option>Wszystkie przedmioty</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select><option>Wszystkie poziomy</option></select></div><div class="field"><label>Forma</label><select><option>Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Budżet</label><select><option>Dowolny</option></select></div><button class="btn btn-primary" data-route="/search">Szukaj</button></div><div class="dash-grid"><div class="panel"><div class="panel-head"><h3>Polecani korepetytorzy</h3><button data-route="/search">Zobacz wszystkich</button></div>${no?`<div class="empty-state"><h3>Nie ma jeszcze korepetytorów</h3><p>Gdy ktoś zarejestruje profil nauczyciela, pojawi się tutaj.</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`:teachers.map(t=>`<div class="teacher-row"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div class="teacher-row-info"><h4>${escapeHtml(t.name)}</h4><p>${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</p></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Profil</button></div>`).join('')}</div><div><div class="panel"><div class="panel-head"><h3>Nadchodzące lekcje</h3></div><div class="empty-state" style="padding:20px 8px"><p>Nie masz jeszcze zaplanowanych lekcji.</p></div></div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Wiadomości</h3><button data-route="/messages">Otwórz</button></div><div class="empty-state" style="padding:20px 8px"><p>Nie masz jeszcze wiadomości.</p></div></div></div></div>`)}
+async function teacherDashboard(){await loadCategories();return sidebarLayout('teacher',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Twoja wiedza może komuś pomóc.</h1><p>Uzupełnij profil, aby uczniowie mogli Cię znaleźć.</p></div><button class="btn btn-primary" data-route="/profile">Uzupełnij profil</button></div><div class="grid3"><article class="panel"><span class="muted">Wyświetlenia profilu</span><h2>0</h2></article><article class="panel"><span class="muted">Zainteresowani uczniowie</span><h2>0</h2></article><article class="panel"><span class="muted">Zaplanowane lekcje</span><h2>0</h2></article></div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Kompletność profilu</h3></div><div class="empty-state" style="padding:24px 8px"><p>Dodaj przedmioty, cenę, opis i dostępność, aby profil był gotowy dla uczniów.</p><button class="btn btn-primary" data-route="/profile">Edytuj profil</button></div></div>`)}
+function profilePage(){return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Edytuj profil</h1><p>Zaktualizuj dane widoczne na platformie.</p></div></div><form class="panel" id="profileForm" style="max-width:820px"><div class="modal-grid"><div class="field"><label>Imię i nazwisko</label><input name="name" value="${escapeHtml(user?.name||'')}" maxlength="100"></div><div class="field"><label>Adres e-mail</label><input value="${escapeHtml(user?.email||'')}" disabled></div>${user?.role==='teacher'?`<div class="field"><label>Przedmioty</label><input name="subjects" value="${escapeHtml(JSON.parse(user.subjects||'[]').join(', '))}" placeholder="Matematyka, fizyka"></div><div class="field"><label>Poziom</label><input name="level" value="${escapeHtml(user.level||'')}" placeholder="Matura, szkoła średnia"></div><div class="field"><label>Cena za godzinę</label><input name="price" type="number" min="0" max="100000" value="${escapeHtml(user.price||0)}"></div><div class="field"><label>Dostępność</label><input name="availability" value="${escapeHtml(user.availability||'')}" placeholder="Pon.-Pt. 16:00-20:00"></div><div class="field"><label>Forma zajęć</label><select name="mode"><option ${user.mode==='Online'?'selected':''}>Online</option><option ${user.mode==='Stacjonarnie'?'selected':''}>Stacjonarnie</option><option ${user.mode==='Online i stacjonarnie'?'selected':''}>Online i stacjonarnie</option></select></div><div class="field"><label>Miejscowość</label><input name="location" value="${escapeHtml(user.location||'')}"></div><div class="field" style="grid-column:1/-1"><label>Opis</label><textarea name="description">${escapeHtml(user.description||'')}</textarea></div>`:''}</div><div class="modal-actions"><button class="btn btn-primary" type="submit">Zapisz profil</button></div></form>`)}
+async function messagesPage(){return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Wiadomości</h1><p>Twoje konwersacje.</p></div></div><div class="panel"><div class="empty-state"><div style="font-size:32px">💬</div><h3>Nie masz jeszcze wiadomości</h3><p>Po nawiązaniu kontaktu z użytkownikiem rozmowa pojawi się tutaj.</p></div></div>`)}
+async function adminPage(path){if(user?.role!=='admin')throw new Error('Brak uprawnień');if(path==='/admin/reports')return adminReports();if(path==='/admin/categories')return adminCategories();if(path==='/admin/users')return adminUsers();return adminDashboard()}
+async function adminDashboard(){const data=await api('/api/admin/stats');return sidebarLayout('admin',`<div class="welcome"><div><h1>Panel administracyjny</h1><p>Podstawowe statystyki i kontrola działania platformy.</p></div></div><div class="grid3"><article class="panel"><span class="muted">Użytkownicy</span><h2>${data.stats.users}</h2></article><article class="panel"><span class="muted">Nauczyciele</span><h2>${data.stats.teachers}</h2></article><article class="panel"><span class="muted">Zgłoszenia</span><h2>${data.stats.reports}</h2></article></div>`)}
+async function adminUsers(){const data=await api('/api/admin/users');return sidebarLayout('admin',`<div class="welcome"><div><h1>Użytkownicy</h1><p>Zarządzaj kontami i weryfikacją korepetytorów.</p></div></div><div class="panel admin-table-wrap"><table class="admin-table"><thead><tr><th>Użytkownik</th><th>Rola</th><th>Status</th><th>Akcje</th></tr></thead><tbody>${data.users.map(u=>`<tr><td><strong>${escapeHtml(u.name)}</strong><br><span class="muted">${escapeHtml(u.email)}</span></td><td>${u.role}</td><td>${u.active?'Aktywne':'Wyłączone'}${u.role==='teacher'?(u.verified?' · Zweryfikowane':' · Oczekuje'):''}</td><td><button class="btn btn-soft btn-small" data-admin-toggle="${u.id}">${u.active?'Wyłącz':'Włącz'}</button>${u.role==='teacher'?` <button class="btn btn-soft btn-small" data-admin-verify="${u.id}">${u.verified?'Odweryfikuj':'Zweryfikuj'}</button>`:''} <button class="btn btn-outline btn-small" data-admin-delete="${u.id}">Usuń</button></td></tr>`).join('')}</tbody></table></div>`)}
+async function adminReports(){const data=await api('/api/admin/reports');return sidebarLayout('admin',`<div class="welcome"><div><h1>Zgłoszenia</h1><p>Przeglądaj i zamykaj zgłoszenia treści.</p></div></div><div class="panel">${data.reports.length?data.reports.map(r=>`<div class="teacher-row"><div class="teacher-row-info"><h4>Zgłoszenie #${r.id} — ${escapeHtml(r.status)}</h4><p>${escapeHtml(r.reason)}</p></div><button class="btn btn-soft btn-small" data-report-close="${r.id}">Zamknij</button></div>`).join(''):'<div class="empty-state"><p>Brak zgłoszeń.</p></div>'}</div>`)}
+async function adminCategories(){const data=await api('/api/categories');return sidebarLayout('admin',`<div class="welcome"><div><h1>Przedmioty i kategorie</h1><p>Kontroluj dostępne kategorie nauki.</p></div></div><form class="panel" id="categoryForm" style="max-width:520px"><div class="field"><label>Nowy przedmiot</label><input name="name" required maxlength="60"></div><button class="btn btn-primary" type="submit" style="margin-top:12px">Dodaj kategorię</button></form><div class="panel" style="margin-top:18px">${data.categories.map(c=>`<div class="teacher-row"><div class="teacher-row-info"><strong>${escapeHtml(c.name)}</strong></div><button class="btn btn-outline btn-small" data-category-delete="${c.id}">Usuń</button></div>`).join('')}</div>`)}
+async function privacy(){return `<div class="section"><div class="shell" style="max-width:820px"><button class="btn btn-outline" data-route="/">← Strona główna</button><h1 class="section-title" style="margin-top:24px">Polityka prywatności</h1><p class="muted">Studi minimalizuje przetwarzanie danych i wykorzystuje informacje wyłącznie do działania platformy edukacyjnej.</p><p>Studi chroni hasła, wyraźnie oddziela uprawnienia użytkowników i nie publikuje kont bez rejestracji. Dane rozliczeniowe i klucze dostępowe nie są w kodzie strony.</p></div></div>`}
+async function render(){const path=location.pathname==='/'?'/' : location.pathname.replace(/\/+$/,'');document.title='Studi — nauka, która łączy ludzi';let htmlOut;try{if(path==='/'||path==='')htmlOut=landing();else if(path==='register'||path==='login')htmlOut=authPage(path==='register'?'register':'login');else if(path==='search'||path==='favorites')htmlOut=await searchPage(path==='favorites');else if(path==='privacy')htmlOut=await privacy();else if(path==='student')htmlOut=await studentDashboard();else if(path==='teacher')htmlOut=await teacherDashboard();else if(path==='profile')htmlOut=profilePage();else if(path==='messages'||path==='lessons')htmlOut=await messagesPage();else if(path.startsWith('/admin'))htmlOut=await adminPage(path);else htmlOut=landing();}catch(e){htmlOut=`<div class="auth-wrap"><div class="panel" style="max-width:520px;text-align:center"><h2>Brak dostępnego zasobu</h2><p>${escapeHtml(e.message)}</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div></div>`} $('#app').innerHTML=htmlOut;bind();window.scrollTo({top:0,behavior:'instant'})}
+function bind(){$$('[data-route]').forEach(e=>e.addEventListener('click',()=>{history.pushState({},'',e.dataset.route);render()}));$$('[data-teacher]').forEach(e=>e.addEventListener('click',()=>toast('Profil dostępny po zalogowaniu jako uczeń')));const auth=$('#authForm');if(auth)auth.addEventListener('submit',async e=>{e.preventDefault();const mode=auth.querySelector('#name')?'register':'login';try{const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value};if(mode==='register'){body.name=auth.querySelector('#name').value.trim();body.role=$('.role-option.active')?.dataset.role||'student'}const data=await api(mode==='register'?'/api/register':'/api/login',{method:'POST',body:JSON.stringify(body)});csrf=data.csrf;user=data.user;history.pushState({},'',data.user.role==='teacher'?'/teacher':data.user.role==='admin'?'/admin':'/student');await render();toast(mode==='register'?'Konto zostało utworzone':'Zalogowano pomyślnie')}catch(e){toast(e.message)}});const profile=$('#profileForm');if(profile)profile.addEventListener('submit',async e=>{e.preventDefault();const fd=new FormData(profile);const body={name:fd.get('name')};if(user?.role==='teacher'){body.subjects=fd.get('subjects').split(',').map(x=>x.trim()).filter(Boolean);body.level=fd.get('level');body.price=Number(fd.get('price')||0);body.availability=fd.get('availability');body.mode=fd.get('mode');body.location=fd.get('location');body.description=fd.get('description')}try{const data=await api('/api/profile',{method:'PUT',body:JSON.stringify(body)});user=data.user;toast('Profil zapisano')}catch(e){toast(e.message)}});$$('.role-option').forEach(e=>e.addEventListener('click',()=>{$$('.role-option').forEach(x=>x.classList.remove('active'));e.classList.add('active')}));
+$$('[data-admin-toggle]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/user/'+e.dataset.adminToggle+'/toggle')));$$('[data-admin-verify]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/user/'+e.dataset.adminVerify+'/verify')));$$('[data-admin-delete]').forEach(e=>e.addEventListener('click',()=>{if(confirm('Usunąć konto użytkownika?'))adminAction('/api/admin/user/'+e.dataset.adminDelete+'/delete')}));$$('[data-report-close]').forEach(e=>e.addEventListener('click',()=>adminAction('/api/admin/report/'+e.dataset.reportClose+'/close')));$$('[data-category-delete]').forEach(e=>e.addEventListener('click',()=>{if(confirm('Usunąć kategorię?'))adminAction('/api/admin/category/'+e.dataset.categoryDelete+'/delete')}));const cat=$('#categoryForm');if(cat)cat.addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/admin/categories',{method:'POST',body:JSON.stringify({name:new FormData(cat).get('name')})});await render();toast('Dodano kategorię')}catch(x){toast(x.message)}});const logout=$('#logout');if(logout)logout.addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST',body:'{}'})}catch(e){}user=null;history.pushState({},'','/');render()});const bell=$('#bell');if(bell)bell.addEventListener('click',()=>toast('Nie masz nowych powiadomień'));const filters=$('#filterSubject');if(filters){filters.addEventListener('change',applyFilters);const level=$('#filterLevel'),price=$('#filterPrice'),mode=$('#filterMode'),location=$('#filterLocation');level?.addEventListener('change',applyFilters);price?.addEventListener('change',applyFilters);mode?.addEventListener('change',applyFilters);location?.addEventListener('input',applyFilters)}}
+async function applyFilters(){const f={};if($('#filterSubject')?.value)f.subject=$('#filterSubject').value;if($('#filterLevel')?.value)f.level=$('#filterLevel').value;if($('#filterPrice')?.value)f.price=$('#filterPrice').value;if($('#filterMode')?.value)f.mode=$('#filterMode').value;if($('#filterLocation')?.value)f.location=$('#filterLocation').value;await loadTeachers(f);const grid=$('.results-grid');if(grid)grid.innerHTML=teachers.length?teachers.map(teacherCard).join(''):`<div class="panel empty-state"><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która dołączy!</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`;bind()}
+async function adminAction(path){try{await api(path,{method:'POST',body:'{}'});await render();toast('Zapisano zmianę')}catch(e){toast(e.message)}}
+window.addEventListener('popstate',render);
+(async()=>{try{const d=await api('/api/session');csrf=d.csrf||'';user=d.user||null}catch(e){csrf=''}render()})();
+</script></body></html>""".replace("BASE_URL_PLACEHOLDER", BASE_URL)
+
+
+class StudiHandler(BaseHTTPRequestHandler):
+    server_version = "StudiServer/1.0"
+
+    def __init__(self, *args, **kwargs):
+        self.cookies = cookies.SimpleCookie()
+        self.pending_headers = []
+        super().__init__(*args, **kwargs)
+
+    def set_cookie(self, name, value, httponly=True, samesite="Lax", max_age=None):
+        morsel = cookies.Morsel()
+        morsel.set(name, value, value)
+        morsel["Path"] = "/"
+        morsel["HttpOnly"] = httponly
+        morsel["SameSite"] = samesite
+        if max_age is not None:
+            morsel["Max-Age"] = str(max_age)
+        morsel["Secure"] = BASE_URL.startswith("https://")
+        self.pending_headers.append(("Set-Cookie", morsel.OutputString()))
+
+    def clear_cookie(self, name):
+        self.pending_headers.append(("Set-Cookie", f"{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"))
+
+    def parse_cookies(self):
+        raw = self.headers.get("Cookie")
+        if raw:
+            self.cookies.load(raw)
+
+    def current_user(self):
+        self.parse_cookies()
+        token = self.cookies.get("studi_session")
+        return signed_user_id(token.value) if token else None
+
+    def get_csrf(self):
+        self.parse_cookies()
+        csrf = self.cookies.get("studi_csrf")
+        if csrf:
+            return csrf.value
+        token = secrets.token_urlsafe(32)
+        self.set_cookie("studi_csrf", token, httponly=False)
+        return token
+
+    def send_json(self, status, payload, extra_headers=None):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in self.pending_headers:
+            self.send_header(key, value)
+        self.pending_headers = []
+        if extra_headers:
+            for key, value in extra_headers:
+                self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def send_html(self, body, status=200):
+        data = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("X-Frame-Options", "DENY")
+        for key, value in self.pending_headers:
+            self.send_header(key, value)
+        self.pending_headers = []
+        self.end_headers()
+        self.wfile.write(data)
+
+    def read_json(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length > 100_000:
+                return None
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return None
+
+    def require_auth(self, admin=False):
+        user = self.current_user()
+        if not user or not user["active"]:
+            return None
+        if admin and user["role"] != "admin":
+            return None
+        return user
+
+    def do_HEAD(self):
+        path = urlparse(self.path).path
+        if path in ("/robots.txt", "/sitemap.xml") or path in ("/", "/index.html"):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8" if path not in ("/robots.txt","/sitemap.xml") else ("text/plain" if path=="/robots.txt" else "application/xml"))
+            self.end_headers()
+        else:
+            self.send_error(404)
+
+    def do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/robots.txt":
+            body = f"User-agent: *\nAllow: /\n\nSitemap: {BASE_URL}/sitemap.xml\n"
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path == "/sitemap.xml":
+            urls = ["", "/register", "/login", "/search", "/privacy"]
+            body = '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + "".join(
+                f"<url><loc>{html.escape(BASE_URL+u)}</loc><changefreq>weekly</changefreq></url>" for u in urls
+            ) + "</urlset>"
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/xml; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if path.startswith("/api/"):
+            self.handle_api("GET")
+            return
+        allowed = {
+            "/", "/index.html", "/register", "/login", "/search", "/favorites",
+            "/privacy", "/student", "/teacher", "/profile", "/messages", "/lessons",
+            "/admin", "/admin/users", "/admin/reports", "/admin/categories"
+        }
+        if path in allowed:
+            csrf = self.get_csrf()
+            self.send_html(PAGE.replace("<script>\n", "<script>\n", 1))
+        else:
+            self.send_error(404, "Nie znaleziono strony")
+
+    def do_POST(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self.handle_api("POST")
+            return
+        self.send_error(404)
+
+    def do_PUT(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self.handle_api("PUT")
+            return
+        self.send_error(404)
+
+    def do_DELETE(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self.handle_api("DELETE")
+            return
+        self.send_error(404)
+
+    def handle_api(self, method):
+        path = urlparse(self.path).path
+        query = parse_qs(urlparse(self.path).query)
+
+        if method == "GET" and path == "/api/session":
+            user = self.current_user()
+            csrf = self.get_csrf()
+            self.send_json(200, {"user": user, "csrf": csrf})
+            return
+        if method == "GET" and path == "/api/categories":
+            with db() as conn:
+                categories = [dict(r) for r in conn.execute("SELECT id,name FROM categories ORDER BY name")]
+            self.send_json(200, {"categories": categories})
+            return
+        if method == "GET" and path == "/api/teachers":
+            subject = query.get("subject", [""])[0].strip()
+            level = query.get("level", [""])[0].strip()
+            mode = query.get("mode", [""])[0].strip()
+            location = query.get("location", [""])[0].strip()
+            try:
+                max_price = int(query.get("price", ["0"])[0])
+            except ValueError:
+                max_price = 0
+            where = ["role='teacher'", "active=1"]
+            args = []
+            if subject:
+                where.append("subjects LIKE ?"); args.append("%"+subject+"%")
+            if level:
+                where.append("level LIKE ?"); args.append("%"+level+"%")
+            if mode:
+                where.append("mode LIKE ?"); args.append("%"+mode+"%")
+            if location:
+                where.append("location LIKE ?"); args.append("%"+location+"%")
+            if max_price:
+                where.append("(price=0 OR price<=?)"); args.append(max_price)
+            with db() as conn:
+                rows = conn.execute("SELECT id,name,subjects,level,mode,location,price,description,availability,verified FROM users WHERE "+" AND ".join(where)+" ORDER BY verified DESC, created_at DESC", args).fetchall()
+            teachers = []
+            for row in rows:
+                item = dict(row)
+                item["initials"] = "".join(part[0].upper() for part in item["name"].split()[:2])
+                try:
+                    parsed = json.loads(item["subjects"])
+                    item["subjects"] = ", ".join(parsed) if parsed else ""
+                except json.JSONDecodeError:
+                    item["subjects"] = item["subjects"]
+                item["favorite"] = False
+                teachers.append(item)
+            self.send_json(200, {"teachers": teachers})
+            return
+
+        if method == "POST" and path == "/api/register":
+            data = self.read_json()
+            if not data:
+                self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            name = str(data.get("name","")).strip()
+            email = str(data.get("email","")).strip().lower()
+            password = str(data.get("password",""))
+            role = str(data.get("role","student"))
+            if len(name)<2 or len(name)>100 or "@" not in email or len(email)>254:
+                self.send_json(400, {"error":"Podaj poprawne imię i adres e-mail."}); return
+            if len(password)<6:
+                self.send_json(400, {"error":"Hasło musi mieć co najmniej 6 znaków."}); return
+            if role not in ("student","teacher"):
+                self.send_json(400, {"error":"Nieprawidłowa rola."}); return
+            with db() as conn:
+                if conn.execute("SELECT 1 FROM users WHERE email=?", (email,)).fetchone():
+                    self.send_json(409, {"error":"Konto o tym adresie e-mail już istnieje."}); return
+                cursor = conn.execute("""
+                    INSERT INTO users(name,email,password_hash,role,subjects,verified,active,created_at)
+                    VALUES(?,?,?,?,?,0,1,?)
+                """, (name,email,password_hash(password),role,"[]",int(time.time())))
+                user_id = cursor.lastrowid
+            self.create_session(user_id)
+            return
+
+        if method == "POST" and path == "/api/login":
+            data = self.read_json()
+            if not data:
+                self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            email = str(data.get("email","")).strip().lower()
+            password = str(data.get("password",""))
+            ip = self.client_address[0]
+            with db() as conn:
+                cutoff = int(time.time()) - 15*60
+                failures = conn.execute("SELECT COUNT(*) FROM login_attempts WHERE ip=? AND email=? AND success=0 AND created_at>?", (ip,email,cutoff)).fetchone()[0]
+                if failures >= 5:
+                    self.send_json(429, {"error":"Zbyt wiele prób. Spróbuj ponownie za 15 minut."}); return
+                row = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+                valid = bool(row and row["active"] and password_check(password,row["password_hash"]))
+                conn.execute("INSERT INTO login_attempts(email,ip,success,created_at) VALUES(?,?,?,?)",(email,ip,int(valid),int(time.time())))
+            if not valid:
+                self.send_json(401, {"error":"Nieprawidłowy e-mail lub hasło."}); return
+            self.create_session(row["id"])
+            return
+
+        if method == "POST" and path == "/api/logout":
+            self.parse_cookies()
+            token = self.cookies.get("studi_session")
+            if token:
+                with db() as conn:
+                    conn.execute("DELETE FROM sessions WHERE token=?", (token.value,))
+            self.clear_cookie("studi_session")
+            self.send_json(200, {"ok":True})
+            return
+
+        user = self.require_auth()
+        if not user:
+            self.send_json(401, {"error":"Wymagane zalogowanie."}); return
+        if method == "PUT" and path == "/api/profile":
+            data = self.read_json()
+            if not data:
+                self.send_json(400, {"error":"Nieprawidłowe dane."}); return
+            name = str(data.get("name","")).strip()
+            if len(name)<2 or len(name)>100:
+                self.send_json(400, {"error":"Imię i nazwisko jest wymagane."}); return
+            fields = [name]
+            sql = "UPDATE users SET name=?"
+            args = fields
+            if user["role"]=="teacher":
+                subjects = data.get("subjects",[])
+                if not isinstance(subjects,list): subjects=[]
+                subjects = [str(x).strip()[:60] for x in subjects[:20] if str(x).strip()]
+                level=str(data.get("level",""))[:100]
+                mode=str(data.get("mode",""))[:100]
+                location=str(data.get("location",""))[:100]
+                description=str(data.get("description",""))[:2000]
+                availability=str(data.get("availability",""))[:200]
+                try: price=max(0,min(100000,int(data.get("price",0))))
+                except (TypeError,ValueError): price=0
+                sql += ",subjects=?,level=?,mode=?,location=?,price=?,description=?,availability=?"
+                args=[name,json.dumps(subjects,ensure_ascii=False),level,mode,location,price,description,availability]
+            args.append(user["id"])
+            with db() as conn:
+                conn.execute(sql+" WHERE id=?", args)
+                row=conn.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
+            self.send_json(200, {"user": dict(row)})
+            return
+
+        if path.startswith("/api/admin/"):
+            admin = self.require_auth(admin=True)
+            if not admin:
+                self.send_json(403, {"error":"Brak uprawnień administratora."}); return
+            if not csrf_valid(self):
+                self.send_json(403, {"error":"Nieprawidłowy token CSRF."}); return
+            if method=="GET" and path=="/api/admin/stats":
+                with db() as conn:
+                    stats={"users":conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],"teachers":conn.execute("SELECT COUNT(*) FROM users WHERE role='teacher'").fetchone()[0],"reports":conn.execute("SELECT COUNT(*) FROM reports WHERE status='open'").fetchone()[0]}
+                self.send_json(200,{"stats":stats});return
+            if method=="GET" and path=="/api/admin/users":
+                with db() as conn:
+                    users=[dict(r) for r in conn.execute("SELECT id,name,email,role,verified,active,created_at FROM users ORDER BY created_at DESC")]
+                self.send_json(200,{"users":users});return
+            if method=="GET" and path=="/api/admin/reports":
+                with db() as conn:
+                    reports=[dict(r) for r in conn.execute("SELECT id,reason,status,created_at FROM reports ORDER BY created_at DESC")]
+                self.send_json(200,{"reports":reports});return
+            if method=="POST" and path.startswith("/api/admin/user/") and path.endswith("/toggle"):
+                uid=int(path.split("/")[-2])
+                with db() as conn:
+                    conn.execute("UPDATE users SET active=NOT active WHERE id=? AND role!='admin'",(uid,))
+                self.send_json(200,{"ok":True});return
+            if method=="POST" and path.startswith("/api/admin/user/") and path.endswith("/verify"):
+                uid=int(path.split("/")[-2])
+                with db() as conn:
+                    conn.execute("UPDATE users SET verified=NOT verified WHERE id=? AND role='teacher'",(uid,))
+                self.send_json(200,{"ok":True});return
+            if method=="POST" and path.startswith("/api/admin/user/") and path.endswith("/delete"):
+                uid=int(path.split("/")[-2])
+                with db() as conn:
+                    conn.execute("DELETE FROM users WHERE id=? AND role!='admin'",(uid,))
+                self.send_json(200,{"ok":True});return
+            if method=="POST" and path.startswith("/api/admin/report/") and path.endswith("/close"):
+                rid=int(path.split("/")[-2])
+                with db() as conn: conn.execute("UPDATE reports SET status='closed' WHERE id=?",(rid,))
+                self.send_json(200,{"ok":True});return
+            if method=="POST" and path=="/api/admin/categories":
+                data=self.read_json()
+                name=str(data.get("name","")).strip()[:60] if data else ""
+                if len(name)<2:self.send_json(400,{"error":"Podaj nazwę kategorii."});return
+                with db() as conn:
+                    if conn.execute("SELECT 1 FROM categories WHERE lower(name)=lower(?)",(name,)).fetchone():self.send_json(409,{"error":"Kategoria już istnieje."});return
+                    conn.execute("INSERT INTO categories(name) VALUES(?)",(name,))
+                self.send_json(200,{"ok":True});return
+            if method=="POST" and path.startswith("/api/admin/category/") and path.endswith("/delete"):
+                cid=int(path.split("/")[-2])
+                with db() as conn: conn.execute("DELETE FROM categories WHERE id=?",(cid,))
+                self.send_json(200,{"ok":True});return
+            self.send_json(404,{"error":"Nie znaleziono zasobu."});return
+        self.send_json(404,{"error":"Nie znaleziono zasobu."})
+
+    def create_session(self, user_id):
+        if not csrf_valid(self) and self.headers.get("Cookie"):
+            pass
+        token = secrets.token_urlsafe(32)
+        expires = int(time.time())+SESSION_TTL
+        with db() as conn:
+            conn.execute("INSERT INTO sessions(token,user_id,expires_at) VALUES(?,?,?)",(token,user_id,expires))
+            row=conn.execute("SELECT * FROM users WHERE id=?",(user_id,)).fetchone()
+        csrf = secrets.token_urlsafe(32)
+        self.set_cookie("studi_session",token,httponly=True,samesite="Lax",max_age=SESSION_TTL)
+        self.set_cookie("studi_csrf",csrf,httponly=False,samesite="Lax",max_age=SESSION_TTL)
+        self.send_json(200,{"user":dict(row),"csrf":csrf})
+
+    def log_message(self, format, *args):
+        pass
+
+
+if __name__=="__main__":
+    server=ThreadingHTTPServer((HOST,PORT),StudiHandler)
+    print(f"Studi działa pod adresem http://127.0.0.1:{PORT}")
+    print("Administrator: ustaw STUDI_ADMIN_EMAIL i STUDI_ADMIN_PASSWORD (min. 12 znaków).")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        server.server_close()
