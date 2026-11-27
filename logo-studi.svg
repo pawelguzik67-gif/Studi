@@ -1,6 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 62" role="img" aria-labelledby="title">
   <title id="title">Studi</title>
-  <rect width="180" height="62" rx="9" fill="#eef7fc"/>
   <rect x="8" y="10" width="42" height="42" rx="10" fill="#5576b8"/>
   <text x="29" y="41" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="30" font-weight="700" fill="#ffffff">S</text>
   <text x="61" y="41" font-family="Arial, Helvetica, sans-serif" font-size="27" font-weight="700" letter-spacing="1.2" fill="#5576b8">STUDI</text>
