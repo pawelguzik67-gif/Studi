@@ -247,7 +247,7 @@ PAGE = r"""<!doctype html>
     .hero-card .person:hover{background:#f7f8f8;border-color:#ccd0d2}
     .hero-card .person:focus-visible{outline:2px solid #60666b;outline-offset:2px}
     .footer-brand{width:max-content;color:inherit}
-    @media(max-width:980px){.mobile-menu{display:block}}
+    @media(max-width:980px){.mobile-menu{display:block}.hero{gap:28px}.hero-card{display:block}}
     @media(max-width:720px){.actions{display:none}.side-nav{gap:4px}.side-link{flex:1;min-width:0;width:auto}.auth-wrap{padding:0}.auth-card{grid-template-columns:1fr}.auth-aside{display:none}.auth-form{width:min(480px,100%);padding:30px 20px}}
   </style>
 </head>
