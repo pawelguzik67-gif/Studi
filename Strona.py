@@ -503,19 +503,19 @@ PAGE = r"""<!doctype html>
     .btn-soft{background:#e9f3f9;color:#405f9e}
     .icon-btn,.field input,.field select,.field textarea{border-radius:8px}
     .nav{color:#5f6469}
-    .studi-logo{display:block;width:176px;max-width:100%;height:auto;border-radius:3px}
-    .sidebar .studi-logo{width:148px}
-    .footer .studi-logo{width:148px}
+    .studi-logo{display:block;width:128px;max-width:100%;height:auto}
+    .sidebar .studi-logo{width:120px}
+    .footer .studi-logo{width:118px}
     .dash-top{gap:14px}
     .dash-brand{flex:0 0 auto;padding:0;border:0;background:transparent;cursor:pointer}
-    .dash-brand .studi-logo{width:138px}
+    .dash-brand .studi-logo{width:120px}
     .dash-search{flex:1;max-width:420px;width:auto;min-width:0}
     .top-profile{border:0;background:transparent;color:inherit;cursor:pointer;padding:5px 8px;border-radius:10px;transition:background .15s ease}
     .top-profile:hover{background:#e7f1f8}
     .top-profile:focus-visible{outline:2px solid #5576b8;outline-offset:2px}
     @media(max-width:980px){.sidebar .brand{width:100%;overflow:hidden}.sidebar .studi-logo{width:56px}}
-    @media(max-width:720px){.dash-top{gap:10px;padding:0 14px}.dash-brand .studi-logo{width:124px}}
-    @media(max-width:380px){.dash-brand .studi-logo{width:105px}.top-profile span{display:none}}
+    @media(max-width:720px){.dash-top{gap:10px;padding:0 14px}.dash-brand .studi-logo{width:110px}}
+    @media(max-width:380px){.dash-brand .studi-logo{width:96px}.top-profile span{display:none}}
     .hero-wrap{background:#eef7fc}
     .hero h1{font-size:54px;letter-spacing:-1.8px}
     .eyebrow{background:#e5f0f8;color:#49699f;border-radius:6px}
@@ -539,10 +539,10 @@ PAGE = r"""<!doctype html>
     .auth-aside{min-width:0;background:#496ba8;padding:clamp(28px,5vh,64px) clamp(24px,5vw,72px)}
     .auth-form{width:min(560px,100%);min-width:0;align-self:center;justify-self:center;padding:clamp(32px,5vh,58px) clamp(24px,5vw,60px)}
     .auth-aside p{color:#d5d7d9}
-    .footer{background:#2d405d}
-    .footer p{color:#c5c7c9}
-    .footer-links{color:#dedfe0}
-    .bottom-footer{color:#a9acae}
+    .footer{background:#e8f0f7;color:#26384a}
+    .footer p{color:#5d7082}
+    .footer-links{color:#4d6275}
+    .bottom-footer{border-color:rgba(38,56,74,.14);color:#687b8d}
     .toast{background:#2d405d}
     .hero-note{color:#747a7f}
     .welcome h1{letter-spacing:-.8px}
@@ -556,9 +556,9 @@ PAGE = r"""<!doctype html>
     .mobile-menu-panel a{padding:10px 12px;border-radius:6px;font-size:14px;font-weight:600}
     .mobile-menu-panel a:hover{background:#f3f4f5}
     .mobile-menu-panel .btn{width:100%;height:42px}
-    .hero-card .person{cursor:pointer;text-align:left;color:inherit;text-decoration:none;transition:background-color .15s ease,border-color .15s ease}
-    .hero-card .person:hover{background:#f7f8f8;border-color:#ccd0d2}
-    .hero-card .person:focus-visible{outline:2px solid #60666b;outline-offset:2px}
+    .hero-card a.person{cursor:pointer;text-align:left;color:inherit;text-decoration:none;transition:background-color .15s ease,border-color .15s ease}
+    .hero-card a.person:hover{background:#f7f8f8;border-color:#ccd0d2}
+    .hero-card a.person:focus-visible{outline:2px solid #60666b;outline-offset:2px}
     .footer-brand{width:max-content;color:inherit}
     @media(max-width:980px){.mobile-menu{display:block}.hero{gap:28px}.hero-card{display:block}}
     @media(max-width:720px){.actions{display:none}.side-nav{gap:4px}.side-link{flex:1;min-width:0;width:auto}.auth-wrap{padding:0}.auth-card{grid-template-columns:1fr}.auth-aside{display:none}.auth-form{width:min(480px,100%);padding:30px 20px}}
@@ -644,10 +644,10 @@ PAGE = r"""<!doctype html>
    .auth-aside:after{width:210px;height:210px;left:-110px;bottom:-115px;background:rgba(79,117,184,.07)}
    .auth-aside p{color:#60748a}
    .auth-form{background:#fff}
-   .footer{background:#2c3d50;color:#f5f8fb}
-   .footer p{color:#d2dce6}
-   .footer-links{color:#e4ebf1}
-   .bottom-footer{border-top:1px solid rgba(255,255,255,.16);color:#c4d0dc}
+   .footer{background:#e8f0f7;color:#26384a}
+   .footer p{color:#5d7082}
+   .footer-links{color:#4d6275}
+   .bottom-footer{border-top:1px solid rgba(38,56,74,.14);color:#687b8d}
    .toast{background:#2c3d50}
    .mobile-menu summary{border-color:#d3dfe9;box-shadow:0 4px 14px rgba(43,68,96,.06)}
    .mobile-menu-panel{border-color:#d8e2eb;box-shadow:0 14px 32px rgba(43,68,96,.13)}
@@ -670,7 +670,16 @@ PAGE = r"""<!doctype html>
      .dash-main{padding-bottom:76px}
    }
    .bot-trap{position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden}
-   .turnstile-widget{display:flex;justify-content:center;min-height:0;margin:0 0 14px}
+   .turnstile-widget{display:flex;justify-content:center;min-height:0;margin:0 0 8px}
+   .turnstile-status{display:flex;align-items:flex-start;gap:11px;margin:0 0 14px;padding:13px 15px;border:2px solid #9bb6d7;border-radius:12px;background:#e8f1fb;color:#294c76;font-size:14px;font-weight:700;line-height:1.45}
+   .turnstile-status[hidden]{display:none}
+   .turnstile-status-icon{width:18px;height:18px;flex:0 0 18px;margin-top:1px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:turnstile-spin .8s linear infinite}
+   .turnstile-status[data-state="success"]{border-color:#9bc9ad;background:#edf8f1;color:#24683f}
+   .turnstile-status[data-state="success"] .turnstile-status-icon{border:0;animation:none}
+   .turnstile-status[data-state="success"] .turnstile-status-icon:before{content:"✓";font-size:20px;font-weight:900;line-height:18px}
+   .turnstile-status[data-state="error"]{border-color:#d8a4a4;background:#fff2f2;color:#8a3030}
+   @keyframes turnstile-spin{to{transform:rotate(360deg)}}
+   @media(prefers-reduced-motion:reduce){.turnstile-status-icon{animation:none}}
   </style>
 </head>
 <body data-turnstile-sitekey="TURNSTILE_SITE_KEY_PLACEHOLDER"><div id="app"></div><script>
@@ -691,17 +700,25 @@ let turnstileScriptLoading=false;
 function escapeHtml(v=''){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML}
 async function api(path,options={}){options.headers=options.headers||{};if(options.method&&options.method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-CSRF-Token']=csrf}const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'Wystąpił błąd');return data}
 function toast(t){const e=document.createElement('div');e.className='toast';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2600)}
+function setTurnstileStatus(form,state,message){
+ const status=$('#turnstileStatus',form);
+ if(!status)return;
+ status.dataset.state=state;
+ $('#turnstileStatusText',status).textContent=message;
+}
 function mountTurnstile(form){
  if(!turnstileSiteKey)return;
  const widget=$('#turnstileWidget',form);
  if(!widget)return;
  const mount=()=>{
   if(!window.turnstile||!widget.isConnected||widget.dataset.widgetId)return;
-  const id=window.turnstile.render(widget,{sitekey:turnstileSiteKey,callback:token=>{form.dataset.turnstileToken=token},'expired-callback':()=>{form.dataset.turnstileToken=''},'error-callback':()=>{form.dataset.turnstileToken=''}});
+  setTurnstileStatus(form,'waiting','Trwa sprawdzanie, czy nie jesteś robotem. Jeśli pojawi się pole wyboru, dokończ je i poczekaj na potwierdzenie.');
+  const id=window.turnstile.render(widget,{sitekey:turnstileSiteKey,callback:token=>{form.dataset.turnstileToken=token;setTurnstileStatus(form,'success','Weryfikacja zakończona. Możesz kontynuować.')},'expired-callback':()=>{form.dataset.turnstileToken='';setTurnstileStatus(form,'waiting','Weryfikacja wygasła. Potwierdź ponownie, że nie jesteś botem.')},'error-callback':()=>{form.dataset.turnstileToken='';setTurnstileStatus(form,'error','Nie udało się przeprowadzić weryfikacji. Odśwież stronę i spróbuj ponownie.')}});
   widget.dataset.widgetId=String(id);
   form.dataset.turnstileWidgetId=String(id);
  };
  if(window.turnstile){mount();return}
+ setTurnstileStatus(form,'loading','Ładowanie ochrony antybotowej…');
  window.addEventListener('turnstile-ready',mount,{once:true});
  if(turnstileScriptLoading)return;
  turnstileScriptLoading=true;
@@ -709,22 +726,22 @@ function mountTurnstile(form){
  script.src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
  script.async=true;
  script.onload=()=>window.dispatchEvent(new Event('turnstile-ready'));
- script.onerror=()=>{turnstileScriptLoading=false;toast('Nie udało się załadować ochrony antybotowej. Odśwież stronę i spróbuj ponownie.')};
+ script.onerror=()=>{turnstileScriptLoading=false;setTurnstileStatus(form,'error','Nie udało się załadować ochrony antybotowej. Odśwież stronę i spróbuj ponownie.')};
  document.head.appendChild(script);
 }
 function resetTurnstile(form){
  const id=form.dataset.turnstileWidgetId;
  if(id&&window.turnstile){window.turnstile.reset(id);form.dataset.turnstileToken=''}
 }
-function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="nav"><a href="#jak-dziala">Jak działa</a><a href="#korzysci">Dla kogo</a><a href="#misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary aria-label="Otwórz menu">Menu</summary><div class="mobile-menu-panel"><a href="#jak-dziala">Jak działa</a><a href="#korzysci">Dla kogo</a><a href="#misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
-function landing(){return `<div class="hero-wrap">${headerLanding()}<main><section class="hero shell"><div><div class="eyebrow">Projekt non-profit · edukacja dla wszystkich</div><h1>Ucz się łatwiej.<br><span class="accent">Pomagaj innym.</span></h1><p class="hero-copy">Studi to platforma, która pomaga uczniom znaleźć korepetytorów i osobom z wiedzą dzielić się nią z innymi. Naszym celem jest ułatwić naukę i uprościć życie ludzi.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div><div class="hero-note">Bez zysku. Z myślą o ludziach i dostępnej edukacji.</div></div><div class="hero-card"><span class="demo-badge">Jak działa platforma</span><div class="people"><div class="person"><div class="avatar">UC</div><div><strong>Uczeń</strong><small>szuka wsparcia</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">ST</div><div><strong>Studi</strong><small>łączy potrzeby</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">KO</div><div><strong>Korepetytor</strong><small>dzieli się wiedzą</small></div><div><strong>✓</strong></div></div></div></div></section></main></div>
+function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="nav"><a href="/#jak-dziala">Jak działa</a><a href="/#korzysci">Dla kogo</a><a href="/#misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary aria-label="Otwórz menu">Menu</summary><div class="mobile-menu-panel"><a href="/#jak-dziala">Jak działa</a><a href="/#korzysci">Dla kogo</a><a href="/#misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
+function landing(){return `<div class="hero-wrap">${headerLanding()}<main><section class="hero shell"><div><div class="eyebrow">Projekt non-profit · edukacja dla wszystkich</div><h1>Ucz się łatwiej.<br><span class="accent">Pomagaj innym.</span></h1><p class="hero-copy">Studi to platforma, która pomaga uczniom znaleźć korepetytorów i osobom z wiedzą dzielić się nią z innymi. Naszym celem jest ułatwić naukę i uprościć życie ludzi.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div><div class="hero-note">Bez zysku. Z myślą o ludziach i dostępnej edukacji.</div></div><div class="hero-card"><span class="demo-badge">Jak działa platforma</span><div class="people"><div class="person"><div class="avatar">UC</div><div><strong>Uczeń</strong><small>szuka wsparcia</small></div><div><strong>→</strong></div></div><div class="person"><div class="avatar">ST</div><div><strong>Studi</strong><small>łączy potrzeby</small></div></div><div class="person"><div class="avatar">KO</div><div><strong>Korepetytor</strong><small>dzieli się wiedzą</small></div><div><strong>✓</strong></div></div></div></div></section></main></div>
 <section class="section section-alt" id="jak-dziala"><div class="shell"><div class="section-head"><div><h2 class="section-title">Jak działa Studi?</h2><p>Prosty sposób na znalezienie wsparcia lub możliwości nauczania.</p></div></div><div class="grid3"><article class="step"><div class="step-num">1</div><h3>Wybierz swoją rolę</h3><p>Zarejestruj się jako uczeń szukający pomocy lub korepetytor chcący dzielić się wiedzą.</p></article><article class="step"><div class="step-num">2</div><h3>Połącz potrzeby</h3><p>Uczniowie filtrują przedmioty i poziomy, a nauczyciele prezentują swoją ofertę i dostępność.</p></article><article class="step"><div class="step-num">3</div><h3>Rozpocznij naukę</h3><p>Znajdź właściwą osobę, wyślij wiadomość i ustalcie zajęcia online lub stacjonarnie.</p></article></div></div></section>
 <section class="section" id="korzysci"><div class="shell"><div class="section-head"><div><h2 class="section-title">Korzyści dla wszystkich</h2><p>Jedna społeczność, wspólny cel: rozwój i dostęp do wiedzy.</p></div></div><div class="grid3"><article class="benefit"><div class="benefit-icon">UC</div><h3>Dla uczniów</h3><p>Znajduj korepetytorów według przedmiotu, poziomu, ceny i formy zajęć.</p></article><article class="benefit"><div class="benefit-icon">NA</div><h3>Dla nauczycieli</h3><p>Oferuj swoje doświadczenie, buduj profil i poznawaj uczniów potrzebujących wsparcia.</p></article><article class="benefit"><div class="benefit-icon">NP</div><h3>Dla społeczeństwa</h3><p>Wspieraj dostępniejszą edukację i tworzymy przyjazną platformę bez nastawienia na zysk.</p></article></div></div></section>
 <section class="section section-alt" id="misja"><div class="shell mission"><div class="mission-copy"><h2>Technologia dla dobra edukacji.</h2><p>Studi powstało, aby robić życie prostszym. Chcemy ułatwiać naukę, pomagać ludziom zdobywać wiedzę i budować relacje oparte na cierpliwości i szacunku.</p><button class="btn btn-primary" data-route="/register">Wspieraj misję Studi</button></div><div class="mission-list"><article class="value-card"><div class="benefit-icon">01</div><div><h3>Dostępność</h3><p>Edukacja ma być łatwiejsza do znalezienia i zrozumiała dla każdego.</p></div></article><article class="value-card"><div class="benefit-icon">02</div><div><h3>Zaufanie</h3><p>Treści i kontakty powinny być jasne, uczciwe i oparte na prawdziwych profilach.</p></div></article><article class="value-card"><div class="benefit-icon">03</div><div><h3>Wspólnota</h3><p>Nie jesteśmy nastawieni na zysk — rozwój każdej osoby wzmacnia całą społeczność.</p></div></article></div></div></section>
 ${footer()}</div>`}
-function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="#misja">O projekcie</a><a href="mailto:pawel@topkey.pl">Kontakt</a><a href="/privacy">Polityka prywatności</a></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a><a href="/register">Dołącz do społeczności</a></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
-function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src=brand.closest('.footer')?'/logo-studi-white.png?v=1':'/logo-studi.png?v=3';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
-function enhanceHeroCards(){const destinations=[['/register?role=student','Zarejestruj się jako uczeń'],['/search','Znajdź korepetytorów'],['/register?role=teacher','Zarejestruj się jako korepetytor']];$$('.hero-card .person').forEach((card,index)=>{const link=document.createElement('a');link.className=card.className;link.href=destinations[index][0];link.setAttribute('aria-label',destinations[index][1]);link.innerHTML=card.innerHTML;card.replaceWith(link)})}
+function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="/#misja">O projekcie</a><a href="mailto:pawel@topkey.pl">Kontakt</a><a href="/privacy">Polityka prywatności</a></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a><a href="/register">Dołącz do społeczności</a></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
+function renderBrandLogos(){$$('.brand').forEach(brand=>{if(brand.closest('.auth-aside'))return;const logo=document.createElement('img');logo.className='studi-logo';logo.src='/logo-studi.png?v=5';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
+function enhanceHeroCards(){const destinations=[['/register?role=student','Zarejestruj się jako uczeń'],null,['/register?role=teacher','Zarejestruj się jako korepetytor']];$$('.hero-card .person').forEach((card,index)=>{const destination=destinations[index];if(!destination)return;const link=document.createElement('a');link.className=card.className;link.href=destination[0];link.setAttribute('aria-label',destination[1]);link.innerHTML=card.innerHTML;card.replaceWith(link)})}
 function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
 function dashTop(title='Studi'){return `<div class="dash-top"><button type="button" class="brand dash-brand" data-route="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></button><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell" aria-label="Powiadomienia">${icons.bell}</button><button type="button" class="top-profile" data-route="/profile" aria-label="Otwórz profil użytkownika"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase())}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></button></div></div>`}
 function authPage(mode='register'){
@@ -736,7 +753,7 @@ function authPage(mode='register'){
    <div class="field"><label>Adres e-mail</label><input id="email" name="email" type="email" required autocomplete="email" maxlength="254"></div>
    <div class="field password-field"><label for="password">Hasło</label><div class="password-control"><input id="password" name="password" type="password" required minlength="${mode==='register'?6:1}" autocomplete="${mode==='register'?'new-password':'current-password'}"><button class="password-toggle" type="button" data-toggle-password aria-label="Pokaż hasło" aria-pressed="false">Pokaż</button></div></div>
    <div class="bot-trap" aria-hidden="true"><label for="website">Nie wypełniaj tego pola</label><input id="website" name="website" type="text" tabindex="-1" autocomplete="off"></div>
-   ${turnstileSiteKey?'<div id="turnstileWidget" class="turnstile-widget"></div>':''}
+   ${turnstileSiteKey?'<div id="turnstileWidget" class="turnstile-widget"></div><div id="turnstileStatus" class="turnstile-status" data-state="loading" role="status" aria-live="polite"><span class="turnstile-status-icon" aria-hidden="true"></span><span id="turnstileStatusText">Ładowanie ochrony antybotowej…</span></div>':''}
    <button class="btn btn-primary" type="submit">${mode==='register'?'Utwórz konto':'Zaloguj się'}</button>
    <p style="text-align:center;color:var(--muted);font-size:13px">${mode==='register'?'Masz już konto?':'Nie masz jeszcze konta?'} <button type="button" class="btn-soft" style="border:0;cursor:pointer;background:none;color:var(--primary);font-weight:800" data-route="${mode==='register'?'/login':'/register'}">${mode==='register'?'Zaloguj się':'Dołącz do Studi'}</button></p>
   </form>
@@ -753,7 +770,17 @@ function showEmailVerification(form,data){
  $('#backToLogin',form).addEventListener('click',()=>{history.pushState({},'','/login');render()});
 }
 function teacherCard(t){return `<article class="teacher-card"><div class="teacher-top"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div><h3>${escapeHtml(t.name)}</h3><div class="muted" style="font-size:12px">${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</div></div></div><p>${escapeHtml(t.description||'Korepetytor zarejestrowany na platformie Studi.')}</p><div class="teacher-meta"><div><strong>${t.price?escapeHtml(t.price)+' zł':'Cena do ustalenia'}</strong> <span class="muted" style="font-size:12px">/ godz.</span></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Zobacz profil</button></div></article>`}
-async function searchPage(favorites=false){await loadTeachers();await loadCategories();const list=favorites?teachers.filter(t=>t.favorite):teachers;return `<div class="dashboard">${sidebar(user?.role||'student')}<main class="dash-main">${dashTop()}<div class="content"><div class="welcome"><div><h1>${favorites?'Ulubieni korepetytorzy':'Znajdź korepetytora'}</h1><p>Wyświetlamy wyłącznie zarejestrowanych użytkowników.</p></div><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div><div class="search-layout"><aside class="panel filters"><h3>Filtry</h3><div class="field"><label>Przedmiot</label><select id="filterSubject"><option value="">Wszystkie</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select id="filterLevel"><option value="">Wszystkie</option><option>Szkoła podstawowa</option><option>Szkoła średnia</option><option>Matura</option><option>Studia</option></select></div><div class="field"><label>Cena</label><select id="filterPrice"><option value="">Dowolna</option><option value="70">Do 70 zł</option><option value="100">Do 100 zł</option><option value="150">Do 150 zł</option></select></div><div class="field"><label>Forma zajęć</label><select id="filterMode"><option value="">Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Lokalizacja</label><input id="filterLocation" placeholder="Miasto"></div></aside><div class="results-grid">${list.length?list.map(teacherCard).join(''):`<div class="panel empty-state"><div style="font-size:32px">👋</div><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która pomoże innym się rozwijać.</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`}</div></div></div></main></div>`}
+async function searchPage(favorites=false){
+ await loadTeachers();
+ await loadCategories();
+ const list=favorites?teachers.filter(t=>t.favorite):teachers;
+ const emptyState=favorites&&!user
+  ?`<div class="panel empty-state"><h3>Zaloguj się, aby zobaczyć ulubionych korepetytorów.</h3><p>Zapisane profile będą dostępne po zalogowaniu.</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div>`
+  :`<div class="panel empty-state"><div style="font-size:32px">👋</div><h3>Na Studi nie ma jeszcze korepetytorów.</h3><p>Bądź pierwszą osobą, która pomoże innym się rozwijać.</p><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div>`;
+ const content=`<div class="welcome"><div><h1>${favorites?'Ulubieni korepetytorzy':'Znajdź korepetytora'}</h1><p>${user?'Wyświetlamy wyłącznie zarejestrowanych użytkowników.':'Przeglądasz jako gość. Nie utworzono ani nie zalogowano żadnego konta.'}</p></div><button class="btn btn-primary" data-route="/register">Zostań korepetytorem</button></div><div class="search-layout"><aside class="panel filters"><h3>Filtry</h3><div class="field"><label>Przedmiot</label><select id="filterSubject"><option value="">Wszystkie</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select id="filterLevel"><option value="">Wszystkie</option><option>Szkoła podstawowa</option><option>Szkoła średnia</option><option>Matura</option><option>Studia</option></select></div><div class="field"><label>Cena</label><select id="filterPrice"><option value="">Dowolna</option><option value="70">Do 70 zł</option><option value="100">Do 100 zł</option><option value="150">Do 150 zł</option></select></div><div class="field"><label>Forma zajęć</label><select id="filterMode"><option value="">Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Lokalizacja</label><input id="filterLocation" placeholder="Miasto"></div></aside><div class="results-grid">${list.length?list.map(teacherCard).join(''):emptyState}</div></div>`;
+ if(!user)return `<div>${headerLanding()}<main class="content public-search-content">${content}</main>${footer()}</div>`;
+ return `<div class="dashboard">${sidebar(user.role)}<main class="dash-main">${dashTop()}<div class="content">${content}</div></main></div>`;
+}
 async function loadTeachers(filters={}){try{const q=new URLSearchParams(filters);teachers=(await api('/api/teachers?'+q)).teachers}catch(e){teachers=[]}}
 async function loadCategories(){try{categories=(await api('/api/categories')).categories}catch(e){categories=[]}}
 function sidebarLayout(role,content){return `<div class="dashboard">${sidebar(role)}<main class="dash-main">${dashTop()}<div class="content">${content}</div></main></div>`}
@@ -774,7 +801,7 @@ async function privacy(){return `<div class="section"><div class="shell" style="
 async function render(){const path=location.pathname==='/'?'/' : location.pathname.replace(/\/+$/,'');document.title='Studi — nauka, która łączy ludzi';let htmlOut;try{if(path==='/'||path==='')htmlOut=landing();else if(path==='/register'||path==='/login')htmlOut=authPage(path==='/register'?'register':'login');else if(path==='/search'||path==='/favorites')htmlOut=await searchPage(path==='/favorites');else if(path==='/privacy')htmlOut=await privacy();else if(path==='/student')htmlOut=await studentDashboard();else if(path==='/teacher')htmlOut=await teacherDashboard();else if(path==='/profile')htmlOut=profilePage();else if(path==='/messages'||path==='/lessons')htmlOut=await messagesPage();else if(path.startsWith('/admin'))htmlOut=await adminPage(path);else htmlOut=landing();}catch(e){htmlOut=`<div class="auth-wrap"><div class="panel" style="max-width:520px;text-align:center"><h2>Brak dostępnego zasobu</h2><p>${escapeHtml(e.message)}</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div></div>`} $('#app').innerHTML=htmlOut;renderBrandLogos();enhanceHeroCards();bind();window.scrollTo({top:0,behavior:'instant'})}
 function bind(){
 $$('[data-route]').forEach(element=>element.addEventListener('click',()=>{history.pushState({},'',element.dataset.route);render()}));
-$$('[data-teacher]').forEach(element=>element.addEventListener('click',()=>toast('Profil dostępny po zalogowaniu jako uczeń')));
+$$('[data-teacher]').forEach(element=>element.addEventListener('click',()=>toast(user?'Profil nauczyciela nie jest jeszcze dostępny.':'Zaloguj się, aby zobaczyć profil i napisać wiadomość.')));
 const auth=$('#authForm');
 if(auth){mountTurnstile(auth);auth.addEventListener('submit',async event=>{
  event.preventDefault();
@@ -789,7 +816,7 @@ if(auth){mountTurnstile(auth);auth.addEventListener('submit',async event=>{
   return;
  }
  const mode=auth.querySelector('#name')?'register':'login';
- if(turnstileSiteKey&&!auth.dataset.turnstileToken){toast('Potwierdź, że nie jesteś botem.');return}
+ if(turnstileSiteKey&&!auth.dataset.turnstileToken){setTurnstileStatus(auth,'waiting','Trwa sprawdzanie, czy nie jesteś robotem. Dokończ weryfikację powyżej i poczekaj na zielone potwierdzenie.');$('#turnstileStatus',auth)?.scrollIntoView({behavior:'smooth',block:'nearest'});return}
  try{
   const body={email:auth.querySelector('#email').value.trim().toLowerCase(),password:auth.querySelector('#password').value,website:$('#website',auth)?.value||''};
   if(turnstileSiteKey)body.turnstileToken=auth.dataset.turnstileToken;
