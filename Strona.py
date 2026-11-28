@@ -1498,8 +1498,6 @@ class StudiHandler(BaseHTTPRequestHandler):
             admin = self.require_auth(admin=True)
             if not admin:
                 self.send_json(403, {"error":"Brak uprawnień administratora."}); return
-            if not csrf_valid(self):
-                self.send_json(403, {"error":"Nieprawidłowy token CSRF."}); return
             if method=="GET" and path=="/api/admin/stats":
                 with db() as conn:
                     stats={"users":conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],"teachers":conn.execute("SELECT COUNT(*) FROM users WHERE role='teacher'").fetchone()[0],"reports":conn.execute("SELECT COUNT(*) FROM reports WHERE status='open'").fetchone()[0]}
