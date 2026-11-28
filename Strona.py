@@ -117,6 +117,20 @@ def init_db():
                 success INTEGER NOT NULL,
                 created_at INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS lessons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id INTEGER NOT NULL,
+                teacher_id INTEGER NOT NULL,
+                subject TEXT NOT NULL,
+                starts_at INTEGER NOT NULL,
+                duration_minutes INTEGER NOT NULL DEFAULT 60,
+                mode TEXT NOT NULL DEFAULT 'Online',
+                status TEXT NOT NULL DEFAULT 'scheduled',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                FOREIGN KEY(student_id) REFERENCES users(id) ON DELETE CASCADE,
+                FOREIGN KEY(teacher_id) REFERENCES users(id) ON DELETE CASCADE
+            );
             CREATE TABLE IF NOT EXISTS registration_attempts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ip TEXT NOT NULL,
@@ -160,12 +174,23 @@ def init_db():
 
 def password_hash(password):
     salt = secrets.token_bytes(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 250000)
-    return "pbkdf2_sha256$250000$" + salt.hex() + "$" + digest.hex()
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    return "scrypt$16384$8$1$" + salt.hex() + "$" + digest.hex()
 
 
 def password_check(password, encoded):
     try:
+        if encoded.startswith("scrypt$"):
+            _, n, r, p, salt_hex, digest_hex = encoded.split("$")
+            digest = hashlib.scrypt(
+                password.encode("utf-8"),
+                salt=bytes.fromhex(salt_hex),
+                n=int(n),
+                r=int(r),
+                p=int(p),
+                dklen=len(bytes.fromhex(digest_hex)),
+            )
+            return hmac.compare_digest(digest.hex(), digest_hex)
         algorithm, iterations, salt_hex, digest_hex = encoded.split("$")
         if algorithm != "pbkdf2_sha256":
             return False
@@ -173,6 +198,10 @@ def password_check(password, encoded):
         return hmac.compare_digest(digest.hex(), digest_hex)
     except (ValueError, TypeError):
         return False
+
+
+def password_needs_rehash(encoded):
+    return not isinstance(encoded, str) or not encoded.startswith("scrypt$")
 
 
 class EmailDeliveryError(Exception):
@@ -655,6 +684,26 @@ PAGE = r"""<!doctype html>
      outline:3px solid rgba(79,117,184,.42);outline-offset:2px
    }
    .studi-logo{border-radius:0}
+   .lesson-row{display:grid;grid-template-columns:86px 1fr auto;align-items:center;gap:14px;padding:14px 0;border-top:1px solid var(--line)}
+   .lesson-row:first-of-type{border-top:0}
+   .lesson-date{display:grid;place-items:center;width:72px;height:72px;border-radius:14px;background:#edf4fa;color:#41679d;text-align:center}
+   .lesson-date strong{font-size:14px}.lesson-date span{font-size:12px}
+   .lesson-info h3{margin:0 0 5px;font-size:16px}.lesson-info p{margin:0;color:var(--muted);font-size:13px}
+   .lesson-status{padding:7px 9px;border-radius:999px;background:#edf7f1;color:#34765a;font-size:12px;font-weight:800}
+   .calendar-weekdays,.calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr))}
+   .calendar-weekdays strong{text-align:center;padding:8px;color:var(--muted);font-size:12px}
+   .calendar-grid{border-top:1px solid var(--line);border-left:1px solid var(--line)}
+   .calendar-day{min-height:110px;padding:8px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);background:#fff}
+   .calendar-day.outside{background:#f7fafc}.calendar-day.today{background:#f2f7fb}
+   .calendar-day>strong{display:block;margin-bottom:6px;font-size:12px}
+   .calendar-event{width:100%;min-height:38px;margin-bottom:5px;padding:5px 6px;border:0;border-radius:8px;background:#e7f0f7;color:#385e91;text-align:left;font-size:11px;font-weight:800;overflow:hidden}
+   .calendar-event span{display:block;font-size:10px}
+   .quick-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:18px}
+   .quick-card{min-height:92px;border:1px solid var(--line);border-radius:16px;background:#fff;padding:14px;display:flex;align-items:center;gap:12px;text-align:left;color:var(--ink);cursor:pointer;transition:.18s ease}
+   .quick-card:hover{transform:translateY(-2px);border-color:#bdcfe0;box-shadow:0 10px 24px rgba(43,68,96,.08)}
+   .quick-card>span{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:#e7f0f7;font-size:20px}
+   .quick-card div{display:grid;gap:4px}.quick-card strong{font-size:14px}.quick-card small{color:var(--muted);line-height:1.35}
+   .next-lesson{display:grid;gap:7px;padding:10px 0}.next-lesson strong{font-size:17px}.next-lesson span{color:#41679d;font-weight:800}.next-lesson p{margin:0;color:var(--muted)}
    @media(max-width:720px){
      .auth-wrap{display:block;padding:0;background:#f3f7fb}
      .auth-card{width:100%;min-height:100vh;min-height:100dvh;border:0;border-radius:0;box-shadow:none}
@@ -668,6 +717,19 @@ PAGE = r"""<!doctype html>
      .sidebar{height:76px;padding:4px 6px}
      .side-nav{gap:2px}
      .dash-main{padding-bottom:76px}
+     .lesson-row{grid-template-columns:64px 1fr;gap:10px}
+     .lesson-date{width:58px;height:58px}
+     .lesson-status{grid-column:2;width:max-content}
+     .calendar-panel{overflow:hidden;padding:6px}
+     .calendar-weekdays,.calendar-grid{min-width:0}
+     .calendar-day{min-height:82px;padding:4px}
+     .calendar-event{font-size:0;min-height:18px;padding:3px}
+     .calendar-event span{font-size:9px;text-align:center}
+     .welcome{align-items:flex-end;gap:10px}
+     .welcome h1{font-size:25px}
+     .welcome .btn{display:inline-flex;height:40px;font-size:12px;white-space:nowrap}
+     .quick-grid{grid-template-columns:1fr;gap:8px}
+     .quick-card{min-height:74px}
    }
    .bot-trap{position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden}
    .turnstile-widget{display:flex;justify-content:center;min-height:0;margin:0 0 8px}
@@ -680,6 +742,31 @@ PAGE = r"""<!doctype html>
    .turnstile-status[data-state="error"]{border-color:#d8a4a4;background:#fff2f2;color:#8a3030}
    @keyframes turnstile-spin{to{transform:rotate(360deg)}}
    @media(prefers-reduced-motion:reduce){.turnstile-status-icon{animation:none}}
+   .landing-page{min-height:100vh;display:flex;flex-direction:column;background:linear-gradient(145deg,#fff 0%,#eff5f9 100%)}
+   .landing-main{flex:1;display:grid;place-items:center}
+   .landing-hero{width:100%;min-height:calc(100vh - 154px);display:flex;align-items:center}
+   .landing-copy{max-width:720px;padding:56px 0}
+   .landing-copy h1{margin:18px 0 16px;font-size:clamp(44px,7vw,78px);line-height:1;letter-spacing:-.055em;color:#1f2d3a}
+   .landing-copy .hero-copy{max-width:620px;margin:0;font-size:clamp(18px,2.2vw,24px);line-height:1.55}
+   .landing-mission{max-width:620px;margin:14px 0 0;color:#627486;font-size:clamp(15px,1.8vw,18px);line-height:1.65}
+   .landing-copy .hero-actions{margin-top:30px}
+   .minimal-footer{margin-top:auto;background:#e8f0f7}
+   .minimal-footer-inner{min-height:76px;display:flex;align-items:center;gap:20px;padding-top:14px;padding-bottom:14px}
+   .minimal-footer-inner p{margin:0;flex:1;font-size:14px}
+   .minimal-footer-inner>a:last-child{font-size:14px;font-weight:700}
+   @media(max-width:720px){
+     .landing-main{place-items:start}
+     .landing-hero{min-height:calc(100dvh - 142px)}
+     .landing-copy{padding:42px 0 36px}
+     .landing-copy h1{font-size:42px;line-height:1.05}
+     .landing-copy .hero-copy{font-size:17px}
+     .landing-mission{font-size:15px}
+     .landing-copy .hero-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+     .landing-copy .hero-actions .btn{width:100%;padding:0 12px}
+     .minimal-footer-inner{gap:10px;flex-wrap:wrap}
+     .minimal-footer-inner p{flex-basis:calc(100% - 140px);font-size:12px}
+     .minimal-footer-inner>a:last-child{margin-left:auto;font-size:12px}
+   }
   </style>
 </head>
 <body data-turnstile-sitekey="TURNSTILE_SITE_KEY_PLACEHOLDER"><div id="app"></div><script>
@@ -698,7 +785,7 @@ let csrf='',user=null,teachers=[],categories=[];
 const turnstileSiteKey=document.body.dataset.turnstileSitekey||'';
 let turnstileScriptLoading=false;
 function escapeHtml(v=''){const d=document.createElement('div');d.textContent=String(v);return d.innerHTML}
-async function api(path,options={}){options.headers=options.headers||{};if(options.method&&options.method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-CSRF-Token']=csrf}const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok)throw new Error(data.error||'Wystąpił błąd');return data}
+async function api(path,options={}){options.headers=options.headers||{};if(options.method&&options.method!=='GET'){options.headers['Content-Type']='application/json';options.headers['X-CSRF-Token']=csrf}const r=await fetch(path,options);const data=await r.json().catch(()=>({}));if(!r.ok){if(r.status===401){throw new Error(path.startsWith('/api/')&&user?'Twoja sesja wygasła. Zaloguj się ponownie.':'Nieprawidłowy e-mail lub hasło.')}throw new Error(data.error||'Wystąpił problem z logowaniem. Spróbuj ponownie')}return data}
 function toast(t){const e=document.createElement('div');e.className='toast';e.textContent=t;document.body.append(e);setTimeout(()=>e.remove(),2600)}
 function setTurnstileStatus(form,state,message){
  const status=$('#turnstileStatus',form);
@@ -734,14 +821,10 @@ function resetTurnstile(form){
  if(id&&window.turnstile){window.turnstile.reset(id);form.dataset.turnstileToken=''}
 }
 function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="nav"><a href="/#jak-dziala">Jak działa</a><a href="/#korzysci">Dla kogo</a><a href="/#misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary aria-label="Otwórz menu">Menu</summary><div class="mobile-menu-panel"><a href="/#jak-dziala">Jak działa</a><a href="/#korzysci">Dla kogo</a><a href="/#misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
-function landing(){return `<div class="hero-wrap">${headerLanding()}<main><section class="hero shell"><div><div class="eyebrow">Projekt non-profit · edukacja dla wszystkich</div><h1>Ucz się łatwiej.<br><span class="accent">Pomagaj innym.</span></h1><p class="hero-copy">Studi to platforma, która pomaga uczniom znaleźć korepetytorów i osobom z wiedzą dzielić się nią z innymi. Naszym celem jest ułatwić naukę i uprościć życie ludzi.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div><div class="hero-note">Bez zysku. Z myślą o ludziach i dostępnej edukacji.</div></div><div class="hero-card"><span class="demo-badge">Wybierz swoją rolę</span><div class="people"><a class="person" href="/register?role=student" aria-label="Zarejestruj się jako uczeń"><div class="avatar">UC</div><div><strong>Uczeń</strong><small>szuka wsparcia</small></div><div><strong>→</strong></div></a><a class="person" href="/register?role=teacher" aria-label="Zarejestruj się jako korepetytor"><div class="avatar">KO</div><div><strong>Korepetytor</strong><small>dzieli się wiedzą</small></div><div><strong>→</strong></div></a></div></div></section></main></div>
-<section class="section section-alt" id="jak-dziala"><div class="shell"><div class="section-head"><div><h2 class="section-title">Jak działa Studi?</h2><p>Prosty sposób na znalezienie wsparcia lub możliwości nauczania.</p></div></div><div class="grid3"><article class="step"><div class="step-num">1</div><h3>Wybierz swoją rolę</h3><p>Zarejestruj się jako uczeń szukający pomocy lub korepetytor chcący dzielić się wiedzą.</p></article><article class="step"><div class="step-num">2</div><h3>Połącz potrzeby</h3><p>Uczniowie filtrują przedmioty i poziomy, a nauczyciele prezentują swoją ofertę i dostępność.</p></article><article class="step"><div class="step-num">3</div><h3>Rozpocznij naukę</h3><p>Znajdź właściwą osobę, wyślij wiadomość i ustalcie zajęcia online lub stacjonarnie.</p></article></div></div></section>
-<section class="section" id="korzysci"><div class="shell"><div class="section-head"><div><h2 class="section-title">Korzyści dla wszystkich</h2><p>Jedna społeczność, wspólny cel: rozwój i dostęp do wiedzy.</p></div></div><div class="grid3"><article class="benefit"><div class="benefit-icon">UC</div><h3>Dla uczniów</h3><p>Znajduj korepetytorów według przedmiotu, poziomu, ceny i formy zajęć.</p></article><article class="benefit"><div class="benefit-icon">NA</div><h3>Dla nauczycieli</h3><p>Oferuj swoje doświadczenie, buduj profil i poznawaj uczniów potrzebujących wsparcia.</p></article><article class="benefit"><div class="benefit-icon">NP</div><h3>Dla społeczeństwa</h3><p>Wspieraj dostępniejszą edukację i tworzymy przyjazną platformę bez nastawienia na zysk.</p></article></div></div></section>
-<section class="section section-alt" id="misja"><div class="shell mission"><div class="mission-copy"><h2>Technologia dla dobra edukacji.</h2><p>Studi powstało, aby robić życie prostszym. Chcemy ułatwiać naukę, pomagać ludziom zdobywać wiedzę i budować relacje oparte na cierpliwości i szacunku.</p><button class="btn btn-primary" data-route="/register">Wspieraj misję Studi</button></div><div class="mission-list"><article class="value-card"><div class="benefit-icon">01</div><div><h3>Dostępność</h3><p>Edukacja ma być łatwiejsza do znalezienia i zrozumiała dla każdego.</p></div></article><article class="value-card"><div class="benefit-icon">02</div><div><h3>Zaufanie</h3><p>Treści i kontakty powinny być jasne, uczciwe i oparte na prawdziwych profilach.</p></div></article><article class="value-card"><div class="benefit-icon">03</div><div><h3>Wspólnota</h3><p>Nie jesteśmy nastawieni na zysk — rozwój każdej osoby wzmacnia całą społeczność.</p></div></article></div></div></section>
-${footer()}</div>`}
-function footer(){return `<footer class="footer"><div class="shell footer-inner"><div><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit łączący uczniów z korepetytorami i wspierający dostępną edukację.</p></div><div><h4>Studi</h4><div class="footer-links"><a href="/#misja">O projekcie</a><a href="mailto:pawel@topkey.pl">Kontakt</a><a href="/privacy">Polityka prywatności</a></div></div><div><h4>Współpraca</h4><div class="footer-links"><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a><a href="/register">Dołącz do społeczności</a></div></div></div><div class="bottom-footer shell"><span>© 2026 Studi. Projekt non-profit.</span><span>Razem uczymy się lepiej.</span></div></footer>`}
+function landing(){return `<div class="landing-page">${headerLanding()}<main class="landing-main"><section class="landing-hero shell"><div class="landing-copy"><div class="eyebrow">Projekt non-profit</div><h1>Wiedza łączy ludzi.</h1><p class="hero-copy">Studi pomaga uczniom znaleźć korepetytorów i pozwala osobom z wiedzą dzielić się nią z innymi.</p><p class="landing-mission">Naszą misją jest ułatwiać ludziom życie i pomagać im w nauce — prosto, dostępnie i bez nastawienia na zysk.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/login">Zaloguj się</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div></div></section></main>${footer()}</div>`}
+function footer(){return `<footer class="footer minimal-footer"><div class="shell minimal-footer-inner"><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></a><p>Projekt non-profit wspierający naukę i dzielenie się wiedzą.</p><a href="/privacy">Polityka prywatności</a></div></footer>`}
 function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src='/logo-studi.png?v=6';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
-function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
+function sidebar(role){const items=role==='admin'?[['/admin','Przegląd','home'],['/admin/users','Użytkownicy','users'],['/admin/reports','Zgłoszenia','message'],['/admin/categories','Przedmioty','calendar']]:role==='teacher'?[['/teacher','Przegląd','home'],['/teacher/students','Zainteresowani','users'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/schedule','Harmonogram','calendar'],['/profile','Profil','profile']]:[['/student','Przegląd','home'],['/search','Znajdź korepetytora','search'],['/favorites','Ulubieni','heart'],['/messages','Wiadomości','message'],['/lessons','Lekcje','calendar'],['/schedule','Harmonogram','calendar'],['/profile','Profil','profile']];return `<aside class="sidebar"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer"><span class="mark">S</span><span>Studi</span></button><nav class="side-nav">${items.map(x=>`<button class="side-link" data-route="${x[0]}">${icons[x[2]]}<span>${x[1]}</span></button>`).join('')}</nav><div class="side-bottom"><button class="side-link" id="logout">${icons.profile}<span>Wyloguj</span></button></div></aside>`}
 function dashTop(title='Studi'){return `<div class="dash-top"><button type="button" class="brand dash-brand" data-route="/" aria-label="Studi — strona główna"><span class="mark">S</span><span>Studi</span></button><div class="dash-search"><span>${icons.search}</span><input placeholder="Szukaj nauczyciela lub przedmiotu"></div><div style="display:flex;align-items:center;gap:10px"><button class="icon-btn" id="bell" aria-label="Powiadomienia">${icons.bell}</button><button type="button" class="top-profile" data-route="/profile" aria-label="Otwórz profil użytkownika"><div class="avatar" style="width:38px;height:38px;border-radius:12px">${escapeHtml((user?.name||'U').split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase())}</div><span>${escapeHtml(user?.name||'Użytkownik')}</span></button></div></div>`}
 function authPage(mode='register'){
  const selectedRole=new URLSearchParams(location.search).get('role')==='teacher'?'teacher':'student';
@@ -785,19 +868,25 @@ async function loadCategories(){try{categories=(await api('/api/categories')).ca
 function sidebarLayout(role,content){return `<div class="dashboard">${sidebar(role)}<main class="dash-main">${dashTop()}<div class="content">${content}</div></main></div>`}
 async function studentDashboard(){
  await loadTeachers({limit:6});
+ await loadCategories();
+ const lessons=await loadLessons();
  const no=teachers.length===0;
- return sidebarLayout('student',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Co dziś chcesz opanować?</h1><p>Znajdź korepetytora dopasowanego do Twoich potrzeb.</p></div><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button></div><div class="filter-panel"><div class="field"><label>Przedmiot</label><select><option>Wszystkie przedmioty</option>${categories.map(c=>`<option>${escapeHtml(c.name)}</option>`).join('')}</select></div><div class="field"><label>Poziom</label><select><option>Wszystkie poziomy</option></select></div><div class="field"><label>Forma</label><select><option>Dowolna</option><option>Online</option><option>Stacjonarnie</option></select></div><div class="field"><label>Budżet</label><select><option>Dowolny</option></select></div><button class="btn btn-primary" data-route="/search">Szukaj</button></div><div class="dash-grid"><div class="panel"><div class="panel-head"><h3>Polecani korepetytorzy</h3><button data-route="/search">Zobacz wszystkich</button></div>${no?`<div class="empty-state student-empty"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M7 12.5c5.8-2.2 11.6-1.6 17 2v22c-5.4-3.6-11.2-4.2-17-2z"/><path d="M41 12.5c-5.8-2.2-11.6-1.6-17 2v22c5.4-3.6 11.2-4.2 17-2z"/><path d="M24 14.5v22"/></svg></div><div class="empty-copy"><span class="empty-kicker">Katalog korepetytorów</span><h3>Tu zacznie się Twoja nauka</h3><p>Nie ma jeszcze opublikowanych profili. Gdy dołączą nowi korepetytorzy, zobaczysz ich właśnie tutaj.</p><button class="btn btn-primary btn-small" data-route="/search">Przejrzyj katalog</button></div></div>`:teachers.map(t=>`<div class="teacher-row"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div class="teacher-row-info"><h4>${escapeHtml(t.name)}</h4><p>${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</p></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Profil</button></div>`).join('')}</div><div><div class="panel"><div class="panel-head"><h3>Nadchodzące lekcje</h3></div><div class="empty-state compact-empty"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M7.5 3.5v3M16.5 3.5v3M3.5 9.5h17M8 13h3M8 16h7"/></svg></div><p>Po umówieniu pierwszej lekcji jej termin pojawi się tutaj.</p></div></div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Wiadomości</h3><button data-route="/messages">Otwórz</button></div><div class="empty-state compact-empty"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-6a7.5 7.5 0 1 1 17-3.5z"/><path d="M8 11.5h.01M12 11.5h.01M16 11.5h.01"/></svg></div><p>Napisz do wybranego korepetytora, a rozmowa pojawi się w tym miejscu.</p></div></div></div></div>`)
+ const next=lessons.find(l=>l.status==='scheduled');
+ return sidebarLayout('student',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Co dziś chcesz opanować?</h1><p>Kontynuuj naukę i znajdź wsparcie dopasowane do Twoich potrzeb.</p></div><button class="btn btn-primary" data-route="/search">Znajdź korepetytora</button></div><div class="quick-grid"><button class="quick-card" data-route="/search"><span>🔎</span><div><strong>Znajdź korepetytora</strong><small>Przeglądaj dostępnych nauczycieli</small></div></button><button class="quick-card" data-route="/lessons"><span>📚</span><div><strong>Moje lekcje</strong><small>${lessons.length} zaplanowanych zajęć</small></div></button><button class="quick-card" data-route="/schedule"><span>🗓️</span><div><strong>Harmonogram</strong><small>Zobacz zajęcia w kalendarzu</small></div></button></div><div class="dash-grid"><div class="panel"><div class="panel-head"><h3>Polecani korepetytorzy</h3><button data-route="/search">Zobacz wszystkich</button></div>${no?`<div class="empty-state student-empty"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M7 12.5c5.8-2.2 11.6-1.6 17 2v22c-5.4-3.6-11.2-4.2-17-2z"/><path d="M41 12.5c-5.8-2.2-11.6-1.6-17 2v22c5.4-3.6 11.2-4.2 17-2z"/><path d="M24 14.5v22"/></svg></div><div class="empty-copy"><span class="empty-kicker">Katalog korepetytorów</span><h3>Tu zacznie się Twoja nauka</h3><p>Gdy korepetytorzy opublikują profile, pojawią się tutaj.</p><button class="btn btn-primary btn-small" data-route="/search">Przejrzyj katalog</button></div></div>`:teachers.slice(0,4).map(t=>`<div class="teacher-row"><div class="avatar">${escapeHtml(t.initials||'KO')}</div><div class="teacher-row-info"><h4>${escapeHtml(t.name)}</h4><p>${escapeHtml(t.subjects||'Korepetytor')} · ${t.verified?'Zweryfikowany':'Nowy profil'}</p></div><button class="btn btn-soft btn-small" data-teacher="${t.id}">Profil</button></div>`).join('')}</div><div><div class="panel"><div class="panel-head"><h3>Następna lekcja</h3><button data-route="/schedule">Harmonogram</button></div>${next?`<div class="next-lesson"><strong>${escapeHtml(next.subject)}</strong><span>${escapeHtml(new Date(next.starts_at*1000).toLocaleString('pl-PL',{weekday:'short',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}))}</span><p>${escapeHtml(next.counterpart)}</p></div>`:`<div class="compact-empty"><p>Brak nadchodzących lekcji.</p></div>`}</div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Wiadomości</h3><button data-route="/messages">Otwórz</button></div><div class="compact-empty"><p>Rozmowy pojawią się po nawiązaniu kontaktu.</p></div></div></div></div>`)
 }
-async function teacherDashboard(){await loadCategories();return sidebarLayout('teacher',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Twoja wiedza może komuś pomóc.</h1><p>Uzupełnij profil, aby uczniowie mogli Cię znaleźć.</p></div><button class="btn btn-primary" data-route="/profile">Uzupełnij profil</button></div><div class="grid3"><article class="panel"><span class="muted">Wyświetlenia profilu</span><h2>0</h2></article><article class="panel"><span class="muted">Zainteresowani uczniowie</span><h2>0</h2></article><article class="panel"><span class="muted">Zaplanowane lekcje</span><h2>0</h2></article></div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Kompletność profilu</h3></div><div class="empty-state" style="padding:24px 8px"><p>Dodaj przedmioty, cenę, opis i dostępność, aby profil był gotowy dla uczniów.</p><button class="btn btn-primary" data-route="/profile">Edytuj profil</button></div></div>`)}
+async function teacherDashboard(){await loadCategories();const lessons=await loadLessons();const scheduled=lessons.filter(l=>l.status==='scheduled').length;const subjects=JSON.parse(user?.subjects||'[]');return sidebarLayout('teacher',`<div class="welcome"><div><h1>Cześć${user?.name?' '+escapeHtml(user.name.split(' ')[0]):''}! Twoja wiedza może komuś pomóc.</h1><p>Uzupełnij profil i zarządzaj własnym harmonogramem.</p></div><button class="btn btn-primary" data-route="/profile">Edytuj profil</button></div><div class="quick-grid"><button class="quick-card" data-route="/lessons"><span>📚</span><div><strong>Lista lekcji</strong><small>${scheduled} zaplanowanych zajęć</small></div></button><button class="quick-card" data-route="/schedule"><span>🗓️</span><div><strong>Harmonogram</strong><small>Przeglądaj terminy zajęć</small></div></button><button class="quick-card" data-route="/messages"><span>💬</span><div><strong>Wiadomości</strong><small>Kontakt z uczniami</small></div></button></div><div class="grid3"><article class="panel"><span class="muted">Przedmioty</span><h2>${subjects.length}</h2></article><article class="panel"><span class="muted">Zainteresowani uczniowie</span><h2>0</h2></article><article class="panel"><span class="muted">Zaplanowane lekcje</span><h2>${scheduled}</h2></article></div><div class="panel" style="margin-top:18px"><div class="panel-head"><h3>Kompletność profilu</h3></div><div class="empty-state" style="padding:24px 8px"><p>${subjects.length&&user?.availability&&user?.description?'Profil prezentuje Twoje przedmioty i dostępność.':'Dodaj przedmioty, cenę, opis i dostępność, aby profil był gotowy dla uczniów.'}</p><button class="btn btn-primary" data-route="/profile">Edytuj profil</button></div></div>`)}
 function profilePage(){return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Edytuj profil</h1><p>Zaktualizuj dane widoczne na platformie.</p></div></div><form class="panel" id="profileForm" style="max-width:820px"><div class="modal-grid"><div class="field"><label>Imię i nazwisko</label><input name="name" value="${escapeHtml(user?.name||'')}" maxlength="100"></div><div class="field"><label>Adres e-mail</label><input value="${escapeHtml(user?.email||'')}" disabled></div>${user?.role==='teacher'?`<div class="field"><label>Przedmioty</label><input name="subjects" value="${escapeHtml(JSON.parse(user.subjects||'[]').join(', '))}" placeholder="Matematyka, fizyka"></div><div class="field"><label>Poziom</label><input name="level" value="${escapeHtml(user.level||'')}" placeholder="Matura, szkoła średnia"></div><div class="field"><label>Cena za godzinę</label><input name="price" type="number" min="0" max="100000" value="${escapeHtml(user.price||0)}"></div><div class="field"><label>Dostępność</label><input name="availability" value="${escapeHtml(user.availability||'')}" placeholder="Pon.-Pt. 16:00-20:00"></div><div class="field"><label>Forma zajęć</label><select name="mode"><option ${user.mode==='Online'?'selected':''}>Online</option><option ${user.mode==='Stacjonarnie'?'selected':''}>Stacjonarnie</option><option ${user.mode==='Online i stacjonarnie'?'selected':''}>Online i stacjonarnie</option></select></div><div class="field"><label>Miejscowość</label><input name="location" value="${escapeHtml(user.location||'')}"></div><div class="field" style="grid-column:1/-1"><label>Opis</label><textarea name="description">${escapeHtml(user.description||'')}</textarea></div>`:''}</div><div class="modal-actions"><button class="btn btn-primary" type="submit">Zapisz profil</button></div></form>`)}
 async function messagesPage(){return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Wiadomości</h1><p>Twoje konwersacje.</p></div></div><div class="panel"><div class="empty-state"><div style="font-size:32px">💬</div><h3>Nie masz jeszcze wiadomości</h3><p>Po nawiązaniu kontaktu z użytkownikiem rozmowa pojawi się tutaj.</p></div></div>`)}
+async function loadLessons(){try{return (await api('/api/lessons')).lessons}catch(error){toast(error.message);return []}}
+async function lessonsPage(){const lessons=await loadLessons();return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Lekcje</h1><p>Lista wszystkich zaplanowanych zajęć.</p></div><button class="btn btn-primary" data-route="/schedule">Otwórz harmonogram</button></div><div class="panel">${lessons.length?lessons.map(lesson=>{const date=new Date(lesson.starts_at*1000);return `<article class="lesson-row"><div class="lesson-date"><strong>${escapeHtml(date.toLocaleDateString('pl-PL',{day:'2-digit',month:'short'}))}</strong><span>${escapeHtml(date.toLocaleTimeString('pl-PL',{hour:'2-digit',minute:'2-digit'}))}</span></div><div class="lesson-info"><h3>${escapeHtml(lesson.subject)}</h3><p>${escapeHtml(lesson.counterpart)} · ${escapeHtml(lesson.mode||'Online')} · ${lesson.duration_minutes} min</p></div><span class="lesson-status">${escapeHtml(lesson.status==='scheduled'?'Zaplanowana':lesson.status==='completed'?'Ukończona':'Anulowana')}</span></article>`}).join(''):`<div class="empty-state"><div class="empty-illustration" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="16" rx="2.5"/><path d="M7.5 3.5v3M16.5 3.5v3M3.5 9.5h17"/></svg></div><h3>Brak zaplanowanych lekcji</h3><p>Gdy zajęcia zostaną dodane, pojawią się na tej liście.</p></div>`}</div>`)}
+async function schedulePage(){const lessons=await loadLessons();const now=new Date();const year=now.getFullYear(),month=now.getMonth();const first=new Date(year,month,1);const start=(first.getDay()+6)%7;const days=new Date(year,month+1,0).getDate();const grouped=new Map();lessons.forEach(l=>{const d=new Date(l.starts_at*1000);const key=`${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;if(!grouped.has(key))grouped.set(key,[]);grouped.get(key).push(l)});const cells=[];for(let i=0;i<start;i++)cells.push(`<div class="calendar-day outside"></div>`);for(let day=1;day<=days;day++){const key=`${year}-${month}-${day}`;const items=grouped.get(key)||[];cells.push(`<div class="calendar-day${day===now.getDate()?' today':''}"><strong>${day}</strong>${items.map(l=>{const d=new Date(l.starts_at*1000);return `<button class="calendar-event" title="${escapeHtml(l.subject)}"><span>${escapeHtml(d.toLocaleTimeString('pl-PL',{hour:'2-digit',minute:'2-digit'}))}</span>${escapeHtml(l.subject)}</button>`}).join('')}</div>`)}return sidebarLayout(user?.role||'student',`<div class="welcome"><div><h1>Harmonogram</h1><p>${escapeHtml(now.toLocaleDateString('pl-PL',{month:'long',year:'numeric'}))}</p></div><button class="btn btn-primary" data-route="/lessons">Lista lekcji</button></div><div class="panel calendar-panel"><div class="calendar-weekdays">${['Pon','Wt','Śr','Czw','Pt','Sob','Ndz'].map(d=>`<strong>${d}</strong>`).join('')}</div><div class="calendar-grid">${cells.join('')}</div></div>`)}
 async function adminPage(path){if(user?.role!=='admin')throw new Error('Brak uprawnień');if(path==='/admin/reports')return adminReports();if(path==='/admin/categories')return adminCategories();if(path==='/admin/users')return adminUsers();return adminDashboard()}
 async function adminDashboard(){const data=await api('/api/admin/stats');return sidebarLayout('admin',`<div class="welcome"><div><h1>Panel administracyjny</h1><p>Podstawowe statystyki i kontrola działania platformy.</p></div></div><div class="grid3"><article class="panel"><span class="muted">Użytkownicy</span><h2>${data.stats.users}</h2></article><article class="panel"><span class="muted">Nauczyciele</span><h2>${data.stats.teachers}</h2></article><article class="panel"><span class="muted">Zgłoszenia</span><h2>${data.stats.reports}</h2></article></div>`)}
 async function adminUsers(){const data=await api('/api/admin/users');return sidebarLayout('admin',`<div class="welcome"><div><h1>Użytkownicy</h1><p>Zarządzaj kontami i weryfikacją korepetytorów.</p></div></div><div class="panel admin-table-wrap"><table class="admin-table"><thead><tr><th>Użytkownik</th><th>Rola</th><th>Status</th><th>Akcje</th></tr></thead><tbody>${data.users.map(u=>`<tr><td><strong>${escapeHtml(u.name)}</strong><br><span class="muted">${escapeHtml(u.email)}</span></td><td>${u.role}</td><td>${u.active?'Aktywne':'Wyłączone'}${u.role==='teacher'?(u.verified?' · Zweryfikowane':' · Oczekuje'):''}</td><td><button class="btn btn-soft btn-small" data-admin-toggle="${u.id}">${u.active?'Wyłącz':'Włącz'}</button>${u.role==='teacher'?` <button class="btn btn-soft btn-small" data-admin-verify="${u.id}">${u.verified?'Odweryfikuj':'Zweryfikuj'}</button>`:''} <button class="btn btn-outline btn-small" data-admin-delete="${u.id}">Usuń</button></td></tr>`).join('')}</tbody></table></div>`)}
 async function adminReports(){const data=await api('/api/admin/reports');return sidebarLayout('admin',`<div class="welcome"><div><h1>Zgłoszenia</h1><p>Przeglądaj i zamykaj zgłoszenia treści.</p></div></div><div class="panel">${data.reports.length?data.reports.map(r=>`<div class="teacher-row"><div class="teacher-row-info"><h4>Zgłoszenie #${r.id} — ${escapeHtml(r.status)}</h4><p>${escapeHtml(r.reason)}</p></div><button class="btn btn-soft btn-small" data-report-close="${r.id}">Zamknij</button></div>`).join(''):'<div class="empty-state"><p>Brak zgłoszeń.</p></div>'}</div>`)}
 async function adminCategories(){const data=await api('/api/categories');return sidebarLayout('admin',`<div class="welcome"><div><h1>Przedmioty i kategorie</h1><p>Kontroluj dostępne kategorie nauki.</p></div></div><form class="panel" id="categoryForm" style="max-width:520px"><div class="field"><label>Nowy przedmiot</label><input name="name" required maxlength="60"></div><button class="btn btn-primary" type="submit" style="margin-top:12px">Dodaj kategorię</button></form><div class="panel" style="margin-top:18px">${data.categories.map(c=>`<div class="teacher-row"><div class="teacher-row-info"><strong>${escapeHtml(c.name)}</strong></div><button class="btn btn-outline btn-small" data-category-delete="${c.id}">Usuń</button></div>`).join('')}</div>`)}
-async function privacy(){return `<div class="section"><div class="shell" style="max-width:820px"><button class="btn btn-outline" data-route="/">← Strona główna</button><h1 class="section-title" style="margin-top:24px">Polityka prywatności</h1><p class="muted">Studi minimalizuje przetwarzanie danych i wykorzystuje informacje wyłącznie do działania platformy edukacyjnej.</p><p>Studi chroni hasła, wyraźnie oddziela uprawnienia użytkowników i nie publikuje kont bez rejestracji. Dane rozliczeniowe i klucze dostępowe nie są w kodzie strony.</p></div></div>`}
-async function render(){const path=location.pathname==='/'?'/' : location.pathname.replace(/\/+$/,'');document.title='Studi — nauka, która łączy ludzi';let htmlOut;try{if(path==='/'||path==='')htmlOut=landing();else if(path==='/register'||path==='/login')htmlOut=authPage(path==='/register'?'register':'login');else if(path==='/search'||path==='/favorites')htmlOut=await searchPage(path==='/favorites');else if(path==='/privacy')htmlOut=await privacy();else if(path==='/student')htmlOut=await studentDashboard();else if(path==='/teacher')htmlOut=await teacherDashboard();else if(path==='/profile')htmlOut=profilePage();else if(path==='/messages'||path==='/lessons')htmlOut=await messagesPage();else if(path.startsWith('/admin'))htmlOut=await adminPage(path);else htmlOut=landing();}catch(e){htmlOut=`<div class="auth-wrap"><div class="panel" style="max-width:520px;text-align:center"><h2>Brak dostępnego zasobu</h2><p>${escapeHtml(e.message)}</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div></div>`} $('#app').innerHTML=htmlOut;renderBrandLogos();bind();window.scrollTo({top:0,behavior:'instant'})}
+async function privacy(){return `<div class="section"><div class="shell" style="max-width:820px"><button class="btn btn-outline" data-route="/">← Strona główna</button><h1 class="section-title" style="margin-top:24px">Polityka prywatności</h1><p>Studi przetwarza dane wyłącznie w zakresie niezbędnym do rejestracji, logowania, komunikacji i organizacji zajęć.</p><h2>Hasła i bezpieczeństwo</h2><p>Hasła są haszowane po stronie serwera za pomocą algorytmu scrypt z losową solą i parametrami roboczymi. Studi nie zapisuje ani nie udostępnia haseł w postaci zwykłego tekstu. Podczas kolejnego poprawnego logowania starsze formaty haszowania są automatycznie zastępowane bezpieczniejszym formatem, bez zmiany hasła użytkownika.</p><h2>Sesje i uwierzytelnianie</h2><p>Sesje są utrzymywane przez chronione ciasteczko serwera oraz token CSRF. Ciasteczko sesji nie jest dostępne dla JavaScript. Po wygaśnięciu lub wylogowaniu sesja jest usuwana z serwera. Weryfikacja adresu e-mail i ochrona Turnstile mogą być stosowane zgodnie z konfiguracją administratora.</p><h2>Dane użytkownika</h2><p>Przechowujemy dane podane podczas rejestracji i edycji profilu, listę ulubionych korepetytorów, wiadomości oraz informacje o lekcjach. Dane nie są sprzedawane ani wykorzystywane do reklam.</p><h2>Pamięć plików i cookies</h2><p>Studi nie zapisuje haseł ani danych uwierzytelniających w localStorage lub sessionStorage. Nie stosuje reklamowych trackerów. Podstawowe ciasteczka służą sesji, ochronie CSRF i preferencji językowej przeglądarki.</p><h2>Kontrola i kontakt</h2><p>Użytkownik może edytować dane profilu i wylogować się w dowolnym momencie. W sprawach prywatności można skontaktować się przez adres podany w stopce platformy.</p></div></div>`}
+async function render(){const path=location.pathname==='/'?'/' : location.pathname.replace(/\/+$/,'');document.title='Studi — nauka, która łączy ludzi';let htmlOut;try{if(path==='/'||path==='')htmlOut=landing();else if(path==='/register'||path==='/login')htmlOut=authPage(path==='/register'?'register':'login');else if(path==='/search'||path==='/favorites')htmlOut=await searchPage(path==='/favorites');else if(path==='/privacy')htmlOut=await privacy();else if(path==='/student')htmlOut=await studentDashboard();else if(path==='/teacher')htmlOut=await teacherDashboard();else if(path==='/profile')htmlOut=profilePage();else if(path==='/messages')htmlOut=await messagesPage();else if(path==='/lessons')htmlOut=await lessonsPage();else if(path==='/schedule')htmlOut=await schedulePage();else if(path.startsWith('/admin'))htmlOut=await adminPage(path);else htmlOut=landing();}catch(e){htmlOut=`<div class="auth-wrap"><div class="panel" style="max-width:520px;text-align:center"><h2>Brak dostępnego zasobu</h2><p>${escapeHtml(e.message)}</p><button class="btn btn-primary" data-route="/login">Zaloguj się</button></div></div>`} $('#app').innerHTML=htmlOut;renderBrandLogos();bind();window.scrollTo({top:0,behavior:'instant'})}
 function bind(){
 $$('[data-route]').forEach(element=>element.addEventListener('click',()=>{history.pushState({},'',element.dataset.route);render()}));
 $$('[data-teacher]').forEach(element=>element.addEventListener('click',()=>toast(user?'Profil nauczyciela nie jest jeszcze dostępny.':'Zaloguj się, aby zobaczyć profil i napisać wiadomość.')));
@@ -873,11 +962,17 @@ class StudiHandler(BaseHTTPRequestHandler):
         morsel["SameSite"] = samesite
         if max_age is not None:
             morsel["Max-Age"] = str(max_age)
-        morsel["Secure"] = BASE_URL.startswith("https://")
+        host = (self.headers.get("Host") or "").lower().split(":")[0]
+        is_local = host in ("localhost", "127.0.0.1", "::1")
+        if BASE_URL.startswith("https://") and not is_local:
+            morsel["Secure"] = True
         self.pending_headers.append(("Set-Cookie", morsel.OutputString()))
 
     def clear_cookie(self, name):
-        self.pending_headers.append(("Set-Cookie", f"{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"))
+        host = (self.headers.get("Host") or "").lower().split(":")[0]
+        secure = BASE_URL.startswith("https://") and host not in ("localhost", "127.0.0.1", "::1")
+        secure_text = "; Secure" if secure else ""
+        self.pending_headers.append(("Set-Cookie", f"{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure_text}"))
 
     def parse_cookies(self):
         raw = self.headers.get("Cookie")
@@ -1001,7 +1096,7 @@ class StudiHandler(BaseHTTPRequestHandler):
             return
         allowed = {
             "/", "/index.html", "/register", "/login", "/search", "/favorites",
-            "/privacy", "/student", "/teacher", "/profile", "/messages", "/lessons",
+            "/privacy", "/student", "/teacher", "/profile", "/messages", "/lessons", "/schedule",
             "/admin", "/admin/users", "/admin/reports", "/admin/categories"
         }
         if path in allowed:
@@ -1017,7 +1112,7 @@ class StudiHandler(BaseHTTPRequestHandler):
                 "TURNSTILE_SITE_KEY_PLACEHOLDER",
                 html.escape(TURNSTILE_SITE_KEY, quote=True),
             )
-            if path in ("/register", "/login", "/student", "/teacher", "/profile", "/messages", "/lessons") or path.startswith("/admin"):
+            if path in ("/register", "/login", "/student", "/teacher", "/profile", "/messages", "/lessons", "/schedule") or path.startswith("/admin"):
                 page = page.replace(
                     '<meta name="robots" content="index,follow">',
                     '<meta name="robots" content="noindex,nofollow">',
@@ -1276,6 +1371,8 @@ class StudiHandler(BaseHTTPRequestHandler):
                 row = conn.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
                 valid = bool(row and row["active"] and password_check(password,row["password_hash"]))
                 conn.execute("INSERT INTO login_attempts(email,ip,success,created_at) VALUES(?,?,?,?)",(email,ip,int(valid),int(time.time())))
+                if valid and password_needs_rehash(row["password_hash"]):
+                    conn.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash(password), row["id"]))
             if not valid:
                 self.send_json(401, {"error":"Nieprawidłowy e-mail lub hasło."}); return
             if EMAIL_OTP_ENABLED:
@@ -1309,6 +1406,35 @@ class StudiHandler(BaseHTTPRequestHandler):
         user = self.require_auth()
         if not user:
             self.send_json(401, {"error":"Wymagane zalogowanie."}); return
+        if method=="GET" and path=="/api/lessons":
+            with db() as conn:
+                if user["role"]=="teacher":
+                    rows=conn.execute("""
+                        SELECT l.*, u.name AS counterpart_name
+                        FROM lessons l JOIN users u ON u.id=l.student_id
+                        WHERE l.teacher_id=? ORDER BY l.starts_at ASC
+                    """,(user["id"],)).fetchall()
+                elif user["role"]=="student":
+                    rows=conn.execute("""
+                        SELECT l.*, u.name AS counterpart_name
+                        FROM lessons l JOIN users u ON u.id=l.teacher_id
+                        WHERE l.student_id=? ORDER BY l.starts_at ASC
+                    """,(user["id"],)).fetchall()
+                else:
+                    rows=conn.execute("""
+                        SELECT l.*, s.name AS student_name, t.name AS teacher_name
+                        FROM lessons l
+                        JOIN users s ON s.id=l.student_id
+                        JOIN users t ON t.id=l.teacher_id
+                        ORDER BY l.starts_at ASC
+                    """).fetchall()
+            lessons=[]
+            for row in rows:
+                item=dict(row)
+                item["counterpart"]=item.get("counterpart_name") or item.get("student_name") or item.get("teacher_name") or "Uczestnik"
+                lessons.append(item)
+            self.send_json(200,{"lessons":lessons})
+            return
         if method == "PUT" and path == "/api/profile":
             data = self.read_json()
             if not data:
