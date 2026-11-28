@@ -770,8 +770,8 @@ PAGE = r"""<!doctype html>
    .minimal-footer-inner>a:last-child{font-size:14px;font-weight:700}
    .minimal-footer-links{display:flex;align-items:center;gap:14px;font-size:14px;font-weight:700}
    .minimal-footer-links a:hover{color:#385e91}
-   .info-page{min-height:100vh;background:linear-gradient(145deg,#fff,#eff5f9)}
-   .info-main{max-width:860px;margin:auto;padding:70px 24px 90px}
+   .info-page{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;background:linear-gradient(145deg,#fff,#eff5f9)}
+   .info-main{flex:1;width:100%;max-width:860px;margin:0 auto;padding:70px 24px 90px}
    .info-back{margin-bottom:26px}
    .info-main h1{margin:0 0 18px;font-size:clamp(36px,6vw,62px);line-height:1.05;letter-spacing:-.045em}
    .info-lead{margin:0 0 30px;color:#627486;font-size:clamp(17px,2vw,21px);line-height:1.65}
