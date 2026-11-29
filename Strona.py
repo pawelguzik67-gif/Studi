@@ -716,11 +716,12 @@ PAGE = r"""<!doctype html>
    .next-lesson{display:grid;gap:7px;padding:10px 0}.next-lesson strong{font-size:17px}.next-lesson span{color:#41679d;font-weight:800}.next-lesson p{margin:0;color:var(--muted)}
    @media(max-width:720px){
      .auth-wrap{display:block;padding:0;background:#f3f7fb}
-     .auth-card{width:100%;min-height:100vh;min-height:100dvh;border:0;border-radius:0;box-shadow:none}
-     .auth-card{grid-template-rows:auto 1fr}
-     .auth-aside{display:flex;min-height:84px;padding:14px 20px}
+     .auth-card{width:100%;min-height:100vh;min-height:100dvh;border:0;border-radius:0;box-shadow:none;grid-template-columns:1fr;grid-template-rows:auto 1fr}
+     .auth-aside{display:flex!important;width:100%;min-height:96px;padding:16px 20px;align-items:center;justify-content:center}
+     .auth-aside .brand{width:100%;justify-content:center}
+     .auth-aside .studi-logo{width:min(190px,62vw);height:auto}
      .auth-aside>div,.auth-aside>small{display:none}
-     .auth-form{align-self:start;width:min(480px,100%);padding:30px 20px}
+     .auth-form{align-self:start;width:100%;max-width:none;padding:28px 20px 36px;background:#fff}
      .side-link{width:auto;height:66px;min-width:0;flex:1;flex-direction:column;justify-content:center;gap:3px;padding:4px 1px}
      .sidebar .side-link span{display:block;font-size:9px;line-height:1.05;text-align:center;white-space:normal}
      .side-link svg{width:18px;height:18px;flex:0 0 auto}
