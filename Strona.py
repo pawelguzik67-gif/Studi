@@ -580,9 +580,12 @@ PAGE = r"""<!doctype html>
     .section-title{letter-spacing:-.7px}
     @media(max-width:720px){.hero h1{font-size:40px;letter-spacing:-1.2px}}
     @media(max-width:720px){.auth-wrap{padding:0}.auth-card{grid-template-columns:1fr}.auth-aside{display:none}.auth-form{width:min(480px,100%);padding:30px 20px}}
-    .mobile-menu{display:none;position:relative}
+    .mobile-menu{display:none;position:relative;margin-left:auto}
     .mobile-menu summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:8px;padding:10px 13px;background:#fff;color:var(--ink);font-size:14px;font-weight:700}
     .mobile-menu summary::-webkit-details-marker{display:none}
+    .mobile-menu-summary{width:44px;height:44px;padding:0!important;border-radius:10px!important;display:grid;place-items:center}
+    .hamburger-icon{width:20px;height:14px;display:grid;align-content:space-between}
+    .hamburger-icon span{display:block;width:20px;height:2px;border-radius:2px;background:currentColor}
     .mobile-menu-panel{position:absolute;top:calc(100% + 8px);right:0;z-index:30;width:min(280px,calc(100vw - 32px));padding:12px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 12px 28px rgba(0,0,0,.1);display:grid;gap:6px}
     .mobile-menu-panel a{padding:10px 12px;border-radius:6px;font-size:14px;font-weight:600}
     .mobile-menu-panel a:hover{background:#f3f4f5}
@@ -715,6 +718,9 @@ PAGE = r"""<!doctype html>
    .quick-card div{display:grid;gap:4px}.quick-card strong{font-size:14px}.quick-card small{color:var(--muted);line-height:1.35}
    .next-lesson{display:grid;gap:7px;padding:10px 0}.next-lesson strong{font-size:17px}.next-lesson span{color:#41679d;font-weight:800}.next-lesson p{margin:0;color:var(--muted)}
    @media(max-width:720px){
+     .topbar{width:100%;max-width:none;margin:0;padding-left:16px;padding-right:16px}
+     .topbar{position:relative}
+     .topbar .mobile-menu{position:absolute;right:16px;top:12px;margin:0}
      .auth-wrap{display:block;padding:0;background:#f3f7fb}
      .auth-card{width:100%;min-height:100vh;min-height:100dvh;border:0;border-radius:0;box-shadow:none;grid-template-columns:1fr;grid-template-rows:auto 1fr}
      .auth-aside{display:flex!important;width:100%;min-height:96px;padding:16px 20px;align-items:center;justify-content:center}
@@ -857,7 +863,7 @@ function resetTurnstile(form){
  const id=form.dataset.turnstileWidgetId;
  if(id&&window.turnstile){window.turnstile.reset(id);form.dataset.turnstileToken=''}
 }
-function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer" aria-label="Studi — strona główna"><img class="studi-logo" src="/logo-studi.png?v=9" alt="Studi"></button><nav class="nav"><a href="/jak-dziala">Jak działa</a><a href="/dla-kogo">Dla kogo</a><a href="/misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary aria-label="Otwórz menu">Menu</summary><div class="mobile-menu-panel"><a href="/jak-dziala">Jak działa</a><a href="/dla-kogo">Dla kogo</a><a href="/misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
+function headerLanding(){return `<header class="topbar shell"><button class="brand" data-route="/" style="border:0;background:none;cursor:pointer" aria-label="Studi — strona główna"><img class="studi-logo" src="/logo-studi.png?v=9" alt="Studi"></button><nav class="nav"><a href="/jak-dziala">Jak działa</a><a href="/dla-kogo">Dla kogo</a><a href="/misja">Nasza misja</a></nav><div class="actions"><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div><details class="mobile-menu"><summary class="mobile-menu-summary" aria-label="Otwórz menu"><span class="hamburger-icon" aria-hidden="true"><span></span><span></span><span></span></span></summary><div class="mobile-menu-panel"><a href="/jak-dziala">Jak działa</a><a href="/dla-kogo">Dla kogo</a><a href="/misja">Nasza misja</a><button class="btn btn-outline" data-route="/login">Zaloguj się</button><button class="btn btn-primary" data-route="/register">Dołącz do Studi</button></div></details></header>`}
 function landing(){return `<div class="landing-page">${headerLanding()}<main class="landing-main"><section class="landing-hero shell"><div class="landing-copy"><div class="eyebrow">Projekt non-profit</div><h1>Wiedza łączy ludzi.</h1><p class="hero-copy">Studi pomaga uczniom znaleźć korepetytorów i pozwala osobom z wiedzą dzielić się nią z innymi.</p><p class="landing-mission">Naszą misją jest ułatwiać ludziom życie i pomagać im w nauce — prosto, dostępnie i bez nastawienia na zysk.</p><div class="hero-actions"><button class="btn btn-primary" data-route="/login">Zaloguj się</button><button class="btn btn-outline" data-route="/register">Dołącz do Studi</button></div></div></section></main>${footer()}</div>`}
 function footer(){return `<footer class="footer minimal-footer"><div class="shell minimal-footer-inner"><a class="brand footer-brand" href="/" aria-label="Studi — strona główna"><img class="studi-logo" src="/logo-studi.png?v=9" alt="Studi"></a><div class="minimal-footer-links"><a href="/kontakt">Kontakt</a><a href="/privacy">Polityka prywatności</a></div><a href="mailto:pawel@topkey.pl">pawel@topkey.pl</a></div></footer>`}
 function renderBrandLogos(){$$('.brand').forEach(brand=>{const logo=document.createElement('img');logo.className='studi-logo';logo.src='/logo-studi.png?v=9';logo.alt='Studi';brand.textContent='';brand.appendChild(logo)})}
